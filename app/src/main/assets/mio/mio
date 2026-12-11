@@ -1,4 +1,5 @@
 #!/data/data/com.mio/files/usr/bin/sh
+# mio sürüm: 50
 #
 # mio - Termux'un bu çatalının (fork) menüsünü ve ayarlarını terminalden yönetir.
 #
@@ -52,11 +53,32 @@ ACTION_VOLUME_KEYS="com.termux.mio.action.VOLUME_KEYS"
 REQUEST_DIR="$HOME/.termux/mio"
 REQUEST_FILE="$REQUEST_DIR/request"
 
-usage() {
-    cat <<EOF
-Kullanım: mio [komut]
+# Renkli terminal çıktısı (TTY'de etkin, NO_COLOR ile kapatılabilir)
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+    _C_RESET=$(printf '\033[0m')
+    _C_BOLD=$(printf '\033[1m')
+    _C_RED=$(printf '\033[1;31m')
+    _C_GREEN=$(printf '\033[1;32m')
+    _C_YELLOW=$(printf '\033[1;33m')
+    _C_BLUE=$(printf '\033[1;34m')
+    _C_CYAN=$(printf '\033[1;36m')
+else
+    _C_RESET="" _C_BOLD="" _C_RED="" _C_GREEN="" _C_YELLOW="" _C_BLUE="" _C_CYAN=""
+fi
 
+mio_info() { printf '%s[mio]%s %s\n' "$_C_CYAN" "$_C_RESET" "$*"; }
+mio_ok()   { printf '%s[✓]%s %s\n' "$_C_GREEN" "$_C_RESET" "$*"; }
+mio_warn() { printf '%s[!]%s %s\n' "$_C_YELLOW" "$_C_RESET" "$*" >&2; }
+mio_err()  { printf '%s[✗]%s %s\n' "$_C_RED" "$_C_RESET" "$*" >&2; }
+
+usage() {
+    printf '%sKullanım:%s mio [komut]\n\n' "$_C_BOLD" "$_C_RESET"
+    cat <<EOF
   mio                     Menüyü açar (arka plan, animasyon, yazı boyutu, renkler, tam ekran...)
+  mio guncelle            Eski Mio'dan güncelleme (1: APK'sız OTA, 2: APK indir/kur, 3: Onar)
+  mio guncelle apksiz     APK indirmeden mio, sarmalayıcılar, API betikleri ve paketleri günceller
+  mio guncelle apk        Son sürüm Mio APK'sını indirir ve kurulum ekranını açar
+  mio temel-kur           libc++, ncurses, openssl, curl, wget, openssh, git, python vb. kurar
   mio kay                 Kar animasyonunu açar/kapatır.
   mio parcacik            Parçacık animasyonunu açar/kapatır.
   mio yazi +|-            Yazı boyutunu büyütür/küçültür.
@@ -88,7 +110,6 @@ Kullanım: mio [komut]
   mio teshis              Komutların kurulu olup olmadığını ve sürümünü gösterir.
   mio menuler             Yan menüleri gösterir/gizler.
   mio oturum              Yeni oturum açar.
-  mio ses + | -           Medya sesini artırır/azaltır.
   mio yardim              Bu yardımı gösterir.
 
 Arka plan medyası (fotoğraf/video):  swset <dosya>   swset off
@@ -601,7 +622,7 @@ install_apt_wrapper() {
     fi
 
     # Zaten güncel sarmalayıcı varsa dokunma (sürüm damgası ile)
-    if grep -q "MIO_WRAPPER_VERSION=29" "$wrapper" 2>/dev/null; then
+    if grep -q "MIO_WRAPPER_VERSION=30" "$wrapper" 2>/dev/null; then
         return 0
     fi
 
@@ -619,7 +640,7 @@ install_apt_wrapper() {
     cat > "$wrapper" <<'MIO_EOF'
 #!@@PREFIX@@/bin/sh
 # mio apt sarmalayıcısı: apt yollarını düzeltir, sonra gerçek aracı çalıştırır
-MIO_WRAPPER_VERSION=29
+MIO_WRAPPER_VERSION=30
 NAME=@@NAME@@
 bin=$(dirname "$0")
 prefix=$(dirname "$bin")
@@ -746,6 +767,11 @@ _dpkg_bin="$prefix/bin/dpkg"
 
 # 7) Yolları APT_CONFIG ile dayat: bu dosya apt'nin kendisi tarafından okunur ve `pkg` gibi
 #    sarmalayıcılar `-o` geçirmese de geçerli olur.
+_mio_apt_color="false"
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != "dumb" ]; then
+    _mio_apt_color="true"
+    export CLICOLOR=1
+fi
 export APT_CONFIG="$conf_dir/mio-apt.conf"
 {
     printf '# mio: apt yolları (APT_CONFIG)\n'
@@ -764,8 +790,11 @@ export APT_CONFIG="$conf_dir/mio-apt.conf"
     printf 'Dir::Bin::dpkg "%s";\n' "$_dpkg_bin"
     printf 'Dir::State::extended_states "%s/var/lib/apt/extended_states";\n' "$prefix"
     printf 'DPkg::Path "%s/libexec/mio:%s/bin:/system/bin:/system/xbin";\n' "$prefix" "$prefix"
+    printf 'DPkg::Lock::Timeout "60";\n'
     printf 'Dpkg::Options { "--force-confdef"; "--force-confold"; };\n'
     printf 'DPkg::Post-Invoke { "%s/bin/mio sarmalayici >/dev/null 2>&1 || true"; };\n' "$prefix"
+    printf 'APT::Color "%s";\n' "$_mio_apt_color"
+    printf 'Dpkg::Progress-Fancy "%s";\n' "$([ "$_mio_apt_color" = "true" ] && printf '1' || printf '0')"
     printf 'Acquire::ForceIPv4 "true";\n'
     printf 'Acquire::Languages "none";\n'
 } > "$APT_CONFIG" 2>/dev/null
@@ -784,17 +813,29 @@ apt_opts="$apt_opts -o Dir::Bin::methods=$prefix/lib/apt/methods"
 apt_opts="$apt_opts -o Dir::State::extended_states=$prefix/var/lib/apt/extended_states"
 apt_opts="$apt_opts -o Dir::Bin::dpkg=$_dpkg_bin"
 apt_opts="$apt_opts -o DPkg::Path=$prefix/libexec/mio:$prefix/bin:/system/bin:/system/xbin"
+apt_opts="$apt_opts -o DPkg::Lock::Timeout=60"
+apt_opts="$apt_opts -o APT::Color=$_mio_apt_color"
 apt_opts="$apt_opts -o Acquire::ForceIPv4=true -o Acquire::Languages=none"
 apt_opts="$apt_opts -o Acquire::Retries=3 -o Acquire::http::Pipeline-Depth=0"
 arch=$(dpkg --print-architecture 2>/dev/null)
 [ -n "$arch" ] && apt_opts="$apt_opts -o APT::Architecture=$arch"
 
 if [ "$NAME" = "pkg" ]; then
-    # `pkg` kendi argüman ayrıştırıcısını kullanır, `-o` kabul etmez; ama `apt`/`apt-get`'i PATH'ten
-    # çağırdığı için onlar bu sarmalayıcıdan geçer ve yollar orada dayatılır.
+    # `pkg` kendi argüman ayrıştırıcısını kullanır, `-o` veya `--color=...` kabul etmez;
+    # olası bir `--color*` takma adını sessizce ayıkla, apt/apt-get tarafında renkler zaten açık.
     export APT_CONFIG="$conf_dir/mio-apt.conf"
-    # `pkg` her çağrıda rastgele ayna seçip sources.list'i eziyordu; seçili depo korunsun
     export TERMUX_PKG_NO_MIRROR_SELECT=1
+    _n=$#
+    _i=0
+    while [ "$_i" -lt "$_n" ]; do
+        _arg="$1"
+        shift
+        _i=$((_i + 1))
+        case "$_arg" in
+            --color|--color=*) continue ;;
+        esac
+        set -- "$@" "$_arg"
+    done
     exec "$bin/$NAME.mio-real" "$@"
 fi
 # 9) termux-exec ön yükleyicisi apt'nin başlattığı indirme yöntemi süreçlerini bozabiliyor:
@@ -1986,6 +2027,45 @@ mio_refresh_api_x11_links() {
     return 0
 }
 
+mio_install_shell_colors() {
+    [ -d "$PREFIX/etc" ] || return 0
+    _pd="$PREFIX/etc/profile.d"
+    mkdir -p "$_pd" 2>/dev/null
+    _cf="$_pd/mio-colors.sh"
+    cat > "$_cf.tmp" 2>/dev/null <<'MIO_COLOR_EOF'
+# Mio renkli terminal komutları
+export CLICOLOR=1
+export LESS='-R'
+export GCC_COLORS='error=01;31:warning=01;35:note=01;36:caret=01;32:locus=01:quote=01'
+if [ -t 1 ]; then
+    alias ls='ls --color=auto'
+    alias ll='ls -la --color=auto'
+    alias la='ls -A --color=auto'
+    alias dir='dir --color=auto'
+    alias grep='grep --color=auto'
+    alias egrep='egrep --color=auto'
+    alias fgrep='fgrep --color=auto'
+    alias diff='diff --color=auto'
+    command -v ip >/dev/null 2>&1 && alias ip='ip -color=auto'
+fi
+MIO_COLOR_EOF
+    if [ -s "$_cf.tmp" ]; then
+        mv "$_cf.tmp" "$_cf" 2>/dev/null
+        chmod 644 "$_cf" 2>/dev/null
+    else
+        rm -f "$_cf.tmp" 2>/dev/null
+    fi
+    _brc="$PREFIX/etc/bash.bashrc"
+    if [ -f "$_brc" ] && ! grep -q '# >>> mio-colors >>>' "$_brc" 2>/dev/null; then
+        {
+            printf '\n# >>> mio-colors >>>\n'
+            printf '[ -r "%s" ] && . "%s"\n' "$_cf" "$_cf"
+            printf '# <<< mio-colors <<<\n'
+        } >> "$_brc" 2>/dev/null
+    fi
+    return 0
+}
+
 install_apt_wrappers() {
     mio_repair_dpkg_db
     mio_fix_prefix_perms
@@ -1995,6 +2075,7 @@ install_apt_wrappers() {
     install_dpkg_wrapper
     install_dpkg_deb_wrapper
     mio_refresh_api_x11_links
+    mio_install_shell_colors
     return 0
 }
 
@@ -2449,7 +2530,7 @@ send() {
 }
 
 diagnose() {
-    printf 'mio sürüm: 49 (menü, ses, paketler, mio apt/pkg/install, Mio:API + Mio:X11, NDK+od/awk ELF yama, Debian/FHS+arm64)\n'
+    printf 'mio sürüm: 50 (menü, ses, paketler, mio apt/pkg/install, Mio:API + Mio:X11, OTA+APK güncelleme, renkli komutlar)\n'
     printf 'PREFIX: %s\n' "$PREFIX"
     printf 'HOME:   %s\n' "$HOME"
     app_version=$(sed -n '1s/^v//p' /data/data/com.mio/files/.mio-commands-version 2>/dev/null)
@@ -2879,6 +2960,306 @@ menu_list() {
     done
 }
 
+# ---------------------------------------------------------------------------------------------
+# Temel ve gelişmiş paket seti + eski Mio sürümlerinden 2 yollu güncelleme:
+#   1) APK'sız güncelleme (OTA): mio CLI, api-scripts, sarmalayıcılar, renkler ve apt paketleri
+#   2) APK ile güncelleme: GitHub Release'den mimariye uygun son APK indir & kur
+# ---------------------------------------------------------------------------------------------
+MIO_REPO="Mio-129/linux-tm"
+MIO_BRANCH="arena/93b7ac74-linux-tm"
+MIO_RELEASE_TAG="debug-arena-93b7ac74-linux-tm"
+
+mio_http_get() {
+    _url="$1"
+    _out="$2"
+    _hdr="${3:-}"
+    rm -f "$_out" 2>/dev/null
+    if command -v curl >/dev/null 2>&1; then
+        if [ -n "$_hdr" ]; then
+            curl -fsSL --connect-timeout 15 --max-time 180 -H "$_hdr" -o "$_out" "$_url"
+        else
+            curl -fsSL --connect-timeout 15 --max-time 180 -o "$_out" "$_url"
+        fi
+        return $?
+    elif command -v wget >/dev/null 2>&1; then
+        if [ -n "$_hdr" ]; then
+            wget -q --timeout=20 --header="$_hdr" -O "$_out" "$_url"
+        else
+            wget -q --timeout=20 -O "$_out" "$_url"
+        fi
+        return $?
+    fi
+    return 127
+}
+
+mio_fetch_github_file() {
+    _rel="$1"
+    _out="$2"
+    _raw_url="https://raw.githubusercontent.com/$MIO_REPO/$MIO_BRANCH/$_rel"
+    _api_url="https://api.github.com/repos/$MIO_REPO/contents/$_rel?ref=$MIO_BRANCH"
+    if mio_http_get "$_raw_url" "$_out" && [ -s "$_out" ]; then
+        return 0
+    fi
+    if mio_http_get "$_api_url" "$_out" "Accept: application/vnd.github.raw" && [ -s "$_out" ]; then
+        return 0
+    fi
+    return 1
+}
+
+mio_detect_apk_abi() {
+    _m=$(uname -m 2>/dev/null)
+    case "$_m" in
+        aarch64|arm64) printf 'arm64-v8a\n' ;;
+        armv7*|armhf|arm) printf 'armeabi-v7a\n' ;;
+        x86_64|amd64) printf 'x86_64\n' ;;
+        i*86|x86) printf 'x86\n' ;;
+        *) printf 'universal\n' ;;
+    esac
+}
+
+mio_install_extra_packages() {
+    mio_info "Temel ve gelişmiş paketler kuruluyor (libc++, ncurses, openssl, openssh ve daha fazlası)..."
+    fix_sources >/dev/null 2>&1
+    mio_repair_dpkg_db
+    mio_ensure_apt_lists || {
+        mio_err "Depo listesi güncellenemedi. 'mio apt-fix' çalıştırın."
+        return 1
+    }
+
+    _core_pkgs="libc++ ncurses ncurses-utils openssl curl wget openssh git nano"
+    _extra_pkgs="vim python nodejs tmux htop zip unzip tar jq tree proot"
+
+    mio_info "1/2 Çekirdek paketler kuruluyor/yükseltiliyor: $_core_pkgs"
+    MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 $_core_pkgs || {
+        for _p in $_core_pkgs; do
+            MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 "$_p" || :
+        done
+    }
+
+    mio_info "2/2 Ekstra araç paketleri kuruluyor: $_extra_pkgs"
+    MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 $_extra_pkgs || {
+        for _p in $_extra_pkgs; do
+            MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 "$_p" || :
+        done
+    }
+
+    install_apt_wrappers >/dev/null 2>&1
+    _patched=$(mio_repair_elf_libs)
+    mio_ok "Paket kurulumu tamamlandı! (Yamalanan ELF/.so: ${_patched:-0})"
+    printf '  Kurulu SSH kontrolü: %s\n' "$(command -v ssh 2>/dev/null || printf 'yok')"
+    return 0
+}
+
+mio_migrate_from_old() {
+    mio_info "Eski Mio / Termux sürümü kontrol ediliyor ve onarılıyor..."
+    fix_sources
+    mio_repair_dpkg_db
+    mio_fix_prefix_perms
+    install_apt_wrappers
+    mio_refresh_api_x11_links
+    mio_install_shell_colors
+
+    # Eski .bashrc içinde `alias pkg='... --color...'` gibi bozuk tanım varsa uyar
+    if [ -f "$HOME/.bashrc" ] && grep -qE "alias[[:space:]]+pkg=.*--color" "$HOME/.bashrc" 2>/dev/null; then
+        mio_warn "~/.bashrc içinde 'pkg' takma adında --color tespit edildi; artık sarmalayıcı bunu otomatik yoksayıyor."
+    fi
+
+    mio_ensure_apt_lists || :
+    if [ -x "$PREFIX/bin/apt-get" ]; then
+        mio_info "Çekirdek kütüphaneler (libc++, ncurses, openssl, curl, wget, openssh) yükseltiliyor..."
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 \
+            libc++ ncurses ncurses-utils openssl curl wget || :
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" upgrade -y -o DPkg::Lock::Timeout=60 || :
+    fi
+    _patched=$(mio_repair_elf_libs)
+    mio_ok "Eski sürüm geçişi ve onarım tamamlandı (ELF yama: ${_patched:-0})."
+}
+
+mio_self_update_ota() {
+    mio_info "1. Yöntem: APK'sız Güncelleme (Hızlı OTA) başlatılıyor..."
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+        mio_info "curl/wget eksik, önce kuruluyor..."
+        mio_ensure_apt_lists || :
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 curl wget || {
+            mio_err "curl/wget kurulamadı; APK'sız güncelleme için internet ve curl gerekli."
+            return 1
+        }
+    fi
+
+    _old_ver=$(sed -n 's/^# mio sürüm:[[:space:]]*//p' "$PREFIX/bin/mio" 2>/dev/null | head -n 1)
+    _tmp_dir="${TMPDIR:-$PREFIX/tmp}/mio-ota.$$"
+    mkdir -p "$_tmp_dir" 2>/dev/null
+
+    mio_info "Güncel 'mio' betiği GitHub'dan indiriliyor..."
+    if ! mio_fetch_github_file "app/src/main/assets/mio/mio" "$_tmp_dir/mio"; then
+        rm -rf "$_tmp_dir" 2>/dev/null
+        mio_err "GitHub'dan mio betiği indirilemedi. İnternet bağlantısını kontrol et."
+        return 1
+    fi
+    if ! head -n 1 "$_tmp_dir/mio" | grep -q '^#!/'; then
+        rm -rf "$_tmp_dir" 2>/dev/null
+        mio_err "İndirilen mio dosyası geçersiz."
+        return 1
+    fi
+    sed -e "s|/data/data/com\.mio/files/usr|$PREFIX|g" "$_tmp_dir/mio" > "$_tmp_dir/mio.patched" 2>/dev/null
+    if ! sh -n "$_tmp_dir/mio.patched" 2>/dev/null; then
+        rm -rf "$_tmp_dir" 2>/dev/null
+        mio_err "İndirilen mio sözdizimi doğrulamasından geçemedi."
+        return 1
+    fi
+
+    mv -f "$_tmp_dir/mio.patched" "$PREFIX/bin/mio" 2>/dev/null && chmod 755 "$PREFIX/bin/mio" 2>/dev/null
+    _new_ver=$(sed -n 's/^# mio sürüm:[[:space:]]*//p' "$PREFIX/bin/mio" 2>/dev/null | head -n 1)
+    mio_ok "mio betiği güncellendi: sürüm ${_old_ver:-eski} -> ${_new_ver:-güncel}"
+
+    # swset, so, termux-callback güncelle
+    for _cmd in swset so; do
+        if mio_fetch_github_file "app/src/main/assets/mio/$_cmd" "$_tmp_dir/$_cmd"; then
+            sed -e "s|/data/data/com\.mio/files/usr|$PREFIX|g" "$_tmp_dir/$_cmd" > "$PREFIX/bin/$_cmd" 2>/dev/null && chmod 755 "$PREFIX/bin/$_cmd" 2>/dev/null
+        fi
+    done
+    if mio_fetch_github_file "app/src/main/assets/mio/termux-callback" "$_tmp_dir/termux-callback"; then
+        mkdir -p "$PREFIX/libexec" 2>/dev/null
+        sed -e "s|/data/data/com\.mio/files/usr|$PREFIX|g" "$_tmp_dir/termux-callback" > "$PREFIX/libexec/termux-callback" 2>/dev/null && chmod 755 "$PREFIX/libexec/termux-callback" 2>/dev/null
+    fi
+
+    # Mio:API betiklerini güncelle (api-scripts listesi)
+    if mio_http_get "https://api.github.com/repos/$MIO_REPO/contents/app/src/main/assets/mio/api-scripts?ref=$MIO_BRANCH" "$_tmp_dir/api.json"; then
+        _api_names=$(grep -o '"name":[[:space:]]*"termux-[^"]*"' "$_tmp_dir/api.json" 2>/dev/null | sed 's/.*"name":[[:space:]]*"\([^"]*\)".*/\1/')
+        if [ -n "$_api_names" ]; then
+            mio_info "Mio:API komut betikleri güncelleniyor..."
+            _api_cnt=0
+            for _an in $_api_names; do
+                if mio_fetch_github_file "app/src/main/assets/mio/api-scripts/$_an" "$_tmp_dir/$_an"; then
+                    sed -e "s|/data/data/com\.mio/files/usr|$PREFIX|g" "$_tmp_dir/$_an" > "$PREFIX/bin/$_an" 2>/dev/null && chmod 755 "$PREFIX/bin/$_an" 2>/dev/null
+                    _api_cnt=$((_api_cnt + 1))
+                fi
+            done
+            mio_ok "$_api_cnt Mio:API betiği güncellendi."
+        fi
+    fi
+
+    rm -rf "$_tmp_dir" 2>/dev/null
+
+    # Yeni sarmalayıcıları ve paket yükseltmesini yeni mio üzerinden çalıştır
+    "$PREFIX/bin/mio" sarmalayici >/dev/null 2>&1 || :
+    if [ -x "$PREFIX/bin/apt-get" ]; then
+        mio_info "Depo listeleri ve sistem paketleri (libc++, ncurses, openssl...) güncelleniyor..."
+        "$PREFIX/bin/apt-get" update </dev/null || :
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 \
+            libc++ ncurses ncurses-utils openssl curl wget || :
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" upgrade -y -o DPkg::Lock::Timeout=60 || :
+    fi
+    "$PREFIX/bin/mio" elf-fix >/dev/null 2>&1 || :
+
+    mio_ok "APK'sız güncelleme tamamlandı! Yeni kabuk renkleri için: source $PREFIX/etc/profile.d/mio-colors.sh"
+    return 0
+}
+
+mio_self_update_apk() {
+    _with_x11=0
+    [ "${1:-}" = "--with-x11" ] && _with_x11=1
+    mio_info "2. Yöntem: APK ile Güncelleme başlatılıyor..."
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+        mio_info "curl/wget eksik, önce kuruluyor..."
+        mio_ensure_apt_lists || :
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 curl wget || {
+            mio_err "curl/wget kurulamadı."
+            return 1
+        }
+    fi
+
+    _abi=$(mio_detect_apk_abi)
+    _apk_name="mio_apt-android-7-debug_${_abi}.apk"
+    _apk_url="https://github.com/$MIO_REPO/releases/download/$MIO_RELEASE_TAG/$_apk_name"
+    _x11_url="https://github.com/$MIO_REPO/releases/download/$MIO_RELEASE_TAG/mio-x11-debug.apk"
+    _cur_app=$(sed -n '1s/^v//p' /data/data/com.mio/files/.mio-commands-version 2>/dev/null)
+
+    _tmp_json="${TMPDIR:-$PREFIX/tmp}/mio-release.json"
+    if mio_http_get "https://api.github.com/repos/$MIO_REPO/releases/tags/$MIO_RELEASE_TAG" "$_tmp_json"; then
+        _rel_name=$(sed -n 's/.*"name":[[:space:]]*"\([^"]*\)".*/\1/p' "$_tmp_json" | head -n 1)
+        printf '  Mevcut APK: %s\n' "${_cur_app:-eski/bilinmiyor}"
+        [ -n "$_rel_name" ] && printf '  Son sürüm:  %s\n' "$_rel_name"
+    fi
+    rm -f "$_tmp_json" 2>/dev/null
+
+    _dl_dir="/sdcard/Download"
+    [ -d "$_dl_dir" ] && [ -w "$_dl_dir" ] || _dl_dir="$HOME/Downloads"
+    mkdir -p "$_dl_dir" 2>/dev/null
+    _apk_out="$_dl_dir/mio-latest-${_abi}.apk"
+
+    mio_info "İndiriliyor ($_abi): $_apk_url"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fL --progress-bar -o "$_apk_out" "$_apk_url"
+    else
+        wget -O "$_apk_out" "$_apk_url"
+    fi
+    _rc=$?
+    if [ "$_rc" -ne 0 ] || [ ! -s "$_apk_out" ]; then
+        mio_err "APK indirilemedi (kod: $_rc). Tarayıcıdan açmak için: https://github.com/$MIO_REPO/releases/tag/$MIO_RELEASE_TAG"
+        return 1
+    fi
+    mio_ok "APK indirildi: $_apk_out"
+
+    if [ "$_with_x11" -eq 1 ]; then
+        _x11_out="$_dl_dir/mio-x11-debug.apk"
+        mio_info "Mio:X11 APK indiriliyor: $_x11_url"
+        if command -v curl >/dev/null 2>&1; then
+            curl -fL --progress-bar -o "$_x11_out" "$_x11_url" || :
+        else
+            wget -O "$_x11_out" "$_x11_url" || :
+        fi
+        [ -s "$_x11_out" ] && mio_ok "Mio:X11 APK indirildi: $_x11_out"
+    fi
+
+    if command -v termux-open >/dev/null 2>&1; then
+        mio_info "Android paket yükleyici açılıyor..."
+        termux-open "$_apk_out" 2>/dev/null || :
+    fi
+    printf '%sNot:%s Eski Mio uygulamasını silmeden üstüne kurabilirsin (imza farklıysa önce veriyi yedekleyip eski uygulamayı kaldır).\n' "$_C_YELLOW" "$_C_RESET"
+    printf '  Dosya yolu: %s\n' "$_apk_out"
+    return 0
+}
+
+mio_update_cmd() {
+    _mode="${1:-}"
+    [ $# -gt 0 ] && shift
+    case "$_mode" in
+        apksiz|apk-siz|ota|1)
+            mio_self_update_ota "$@"
+            return $?
+            ;;
+        apk|full|tam|2)
+            mio_self_update_apk "$@"
+            return $?
+            ;;
+        eski|onar|gecis|geçiş|migrate|3)
+            mio_migrate_from_old "$@"
+            return $?
+            ;;
+        komut|command|oneliner)
+            printf '%sEski Mio sürümleri için tek satır APK'\''sız güncelleme komutu:%s\n' "$_C_BOLD" "$_C_RESET"
+            printf '  curl -fsSL https://raw.githubusercontent.com/%s/%s/app/src/main/assets/mio/mio -o "$PREFIX/bin/mio" && chmod 755 "$PREFIX/bin/mio" && mio guncelle apksiz\n' "$MIO_REPO" "$MIO_BRANCH"
+            return 0
+            ;;
+    esac
+
+    printf '%s=== Mio Güncelleme (Eski Mio sürümlerinden uyumlu) ===%s\n' "$_C_CYAN" "$_C_RESET"
+    printf '  %s1)%s APK'\''sız güncelle  (Hızlı OTA: mio + sarmalayıcılar + API/renk + paketler)\n' "$_C_GREEN" "$_C_RESET"
+    printf '  %s2)%s APK ile güncelle  (Son Mio APK indir & kur)\n' "$_C_BLUE" "$_C_RESET"
+    printf '  %s3)%s Eski Mio sürümünü onar ve paketleri yükselt (libc++, ncurses, dpkg)\n' "$_C_YELLOW" "$_C_RESET"
+    printf '  %s0)%s İptal\n' "$_C_BOLD" "$_C_RESET"
+    printf 'Seçim [1-3]: '
+    read -r _ans || return 1
+    case "$_ans" in
+        1) mio_self_update_ota ;;
+        2) mio_self_update_apk ;;
+        3) mio_migrate_from_old ;;
+        0|'') return 0 ;;
+        *) mio_err "Geçersiz seçim: $_ans"; return 1 ;;
+    esac
+}
+
 if [ $# -eq 0 ]; then
     send "$ACTION_MENU"
     exit $?
@@ -2916,8 +3297,16 @@ case "$COMMAND" in
         ;;
     -v|--version|version|surum|sürüm)
         app_version=$(sed -n '1s/^v//p' /data/data/com.mio/files/.mio-commands-version 2>/dev/null)
-        printf 'mio sürüm: 49 (uygulama: %s)\n' "${app_version:-bilinmiyor}"
+        printf 'mio sürüm: 50 (uygulama: %s)\n' "${app_version:-bilinmiyor}"
         exit 0
+        ;;
+    guncelle|güncelle|self-update|ota|gecis|geçiş)
+        mio_update_cmd "$@"
+        exit $?
+        ;;
+    temel-kur|ekstra-kur|paketler-kur|kur-ekstra)
+        mio_install_extra_packages "$@"
+        exit $?
         ;;
     resolve-deps)
         mio_resolve_install_deps "$@"

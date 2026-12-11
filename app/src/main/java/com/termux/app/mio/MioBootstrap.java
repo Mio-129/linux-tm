@@ -67,6 +67,7 @@ public final class MioBootstrap {
         ensureHushLoginOnce();
         ensureHushLoginScript();
         silenceLoginSecondStageFallback();
+        ensureShellColors();
 
         File binDir = TermuxConstants.TERMUX_BIN_PREFIX_DIR;
         if (!binDir.isDirectory()) {
@@ -156,13 +157,16 @@ public final class MioBootstrap {
         if (sBaseToolsAttempted) return;
         sBaseToolsAttempted = true;
 
-        File marker = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "var/lib/dpkg/.mio-base-tools-done");
+        File marker = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "var/lib/dpkg/.mio-base-tools-v2-done");
         File curl = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "curl");
         File wget = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "wget");
-        if (marker.isFile() && curl.isFile() && wget.isFile()) return;
-        if (curl.isFile() && wget.isFile()) {
+        File ssh = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "ssh");
+        File git = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "git");
+        File nano = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "nano");
+        if (marker.isFile() && curl.isFile() && wget.isFile() && ssh.isFile()) return;
+        if (curl.isFile() && wget.isFile() && ssh.isFile() && git.isFile() && nano.isFile()) {
             if (marker.getParentFile() != null && marker.getParentFile().isDirectory()) {
-                writeBytes(marker, new byte[]{'1', '\n'});
+                writeBytes(marker, new byte[]{'2', '\n'});
             }
             return;
         }
@@ -177,7 +181,7 @@ public final class MioBootstrap {
                 + "if tr '\\000' ' ' < \"$_pc\" 2>/dev/null | grep -qE 'dpkg\\.mio-real|apt\\.mio-real|apt-get\\.mio-real'; then exit 0; fi; "
                 + "done; "
                 + "(ls \"$PREFIX/var/lib/apt/lists/\"*Packages* >/dev/null 2>&1 || apt-get update -qq) && "
-                + "apt-get install -y -qq curl wget";
+                + "apt-get install -y -qq -o DPkg::Lock::Timeout=60 curl wget libc++ ncurses ncurses-utils openssl openssh git nano";
             ProcessBuilder builder = new ProcessBuilder(sh.getAbsolutePath(), "-c", cmd);
             builder.redirectErrorStream(true);
             builder.redirectOutput(new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "tmp/mio-base-tools.log"));
@@ -191,16 +195,92 @@ public final class MioBootstrap {
                 + TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + ":/system/bin:/system/xbin");
             builder.environment().remove("LD_PRELOAD");
             process = builder.start();
-            boolean finished = process.waitFor(90, java.util.concurrent.TimeUnit.SECONDS);
+            boolean finished = process.waitFor(180, java.util.concurrent.TimeUnit.SECONDS);
             if (!finished) {
                 process.destroy();
-            } else if (curl.isFile() && wget.isFile() && marker.getParentFile() != null && marker.getParentFile().isDirectory()) {
-                writeBytes(marker, new byte[]{'1', '\n'});
+            } else if (curl.isFile() && wget.isFile() && ssh.isFile()
+                    && marker.getParentFile() != null && marker.getParentFile().isDirectory()) {
+                writeBytes(marker, new byte[]{'2', '\n'});
             }
         } catch (Exception e) {
-            Logger.logWarn(LOG_TAG, "Failed to install base tools (curl/wget): " + e.getMessage());
+            Logger.logWarn(LOG_TAG, "Failed to install base tools: " + e.getMessage());
         } finally {
             if (process != null) process.destroy();
+        }
+    }
+
+    private static int parseMioScriptVersion(@Nullable String content) {
+        if (content == null) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("(?m)^#\\s*mio sürüm:\\s*(\\d+)")
+            .matcher(content);
+        if (m.find()) {
+            try {
+                return Integer.parseInt(m.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isInstalledMioNewer(@NonNull Context context, @NonNull File installedMio) {
+        if (!installedMio.isFile()) return false;
+        int installedVer = parseMioScriptVersion(readText(installedMio));
+        if (installedVer <= 0) return false;
+        try (InputStream asset = context.getAssets().open(ASSET_DIR + "/mio")) {
+            byte[] buf = new byte[4096];
+            int n = asset.read(buf);
+            if (n <= 0) return false;
+            int assetVer = parseMioScriptVersion(new String(buf, 0, n, "UTF-8"));
+            return assetVer > 0 && installedVer > assetVer;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static void ensureShellColors() {
+        try {
+            File etcDir = new File(TermuxConstants.TERMUX_ETC_PREFIX_DIR_PATH);
+            if (!etcDir.isDirectory()) return;
+            File profileD = new File(etcDir, "profile.d");
+            if (!profileD.isDirectory()) profileD.mkdirs();
+
+            File colorFile = new File(profileD, "mio-colors.sh");
+            String colorScript =
+                "# Mio renkli terminal komutları\n"
+                + "export CLICOLOR=1\n"
+                + "export LESS='-R'\n"
+                + "export GCC_COLORS='error=01;31:warning=01;35:note=01;36:caret=01;32:locus=01:quote=01'\n"
+                + "if [ -t 1 ]; then\n"
+                + "    alias ls='ls --color=auto'\n"
+                + "    alias ll='ls -la --color=auto'\n"
+                + "    alias la='ls -A --color=auto'\n"
+                + "    alias dir='dir --color=auto'\n"
+                + "    alias grep='grep --color=auto'\n"
+                + "    alias egrep='egrep --color=auto'\n"
+                + "    alias fgrep='fgrep --color=auto'\n"
+                + "    alias diff='diff --color=auto'\n"
+                + "    command -v ip >/dev/null 2>&1 && alias ip='ip -color=auto'\n"
+                + "fi\n";
+            String existing = colorFile.isFile() ? readText(colorFile) : null;
+            if (!colorScript.equals(existing)) {
+                writeBytes(colorFile, colorScript.getBytes("UTF-8"));
+                colorFile.setReadable(true, false);
+            }
+
+            File bashrc = new File(etcDir, "bash.bashrc");
+            String marker = "# >>> mio-colors >>>";
+            String snippet = "\n" + marker + "\n"
+                + "[ -r \"" + colorFile.getAbsolutePath() + "\" ] && . \"" + colorFile.getAbsolutePath() + "\"\n"
+                + "# <<< mio-colors <<<\n";
+            if (bashrc.isFile()) {
+                String rc = readText(bashrc);
+                if (rc != null && !rc.contains(marker)) {
+                    writeBytes(bashrc, (rc + snippet).getBytes("UTF-8"));
+                }
+            }
+        } catch (Exception e) {
+            Logger.logWarn(LOG_TAG, "Failed to install mio-colors.sh: " + e.getMessage());
         }
     }
 
@@ -212,6 +292,9 @@ public final class MioBootstrap {
         for (String command : COMMANDS) {
             File file = new File(binDir, command);
             if (!file.isFile()) return false;
+            if ("mio".equals(command) && isInstalledMioNewer(context, file)) {
+                continue;
+            }
 
             try (InputStream asset = context.getAssets().open(ASSET_DIR + "/" + command)) {
                 long installedLength = file.length();
@@ -239,6 +322,10 @@ public final class MioBootstrap {
 
     private static boolean installCommand(@NonNull Context context, @NonNull File binDir, @NonNull String command) {
         File targetFile = new File(binDir, command);
+        if ("mio".equals(command) && isInstalledMioNewer(context, targetFile)) {
+            Logger.logInfo(LOG_TAG, "Keeping newer OTA-installed \"" + command + "\"");
+            return true;
+        }
         try (InputStream in = context.getAssets().open(ASSET_DIR + "/" + command)) {
             try (FileOutputStream out = new FileOutputStream(targetFile)) {
                 byte[] buffer = new byte[8192];

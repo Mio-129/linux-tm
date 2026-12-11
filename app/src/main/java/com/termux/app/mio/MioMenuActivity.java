@@ -358,11 +358,16 @@ public final class MioMenuActivity extends Activity {
 
         LinearLayout toolsRow2 = newRow();
         addButton(toolsRow2, "Kod editörü", v -> showFileChooser());
-        addButton(toolsRow2, "SSH başlat", v -> runCommand("pkg install -y openssh >/dev/null 2>&1; sshd"));
+        addButton(toolsRow2, "SSH başlat", v -> runCommand("apt-get install -y -o DPkg::Lock::Timeout=60 libc++ ncurses openssl openssh >/dev/null 2>&1; sshd && echo SSH başlatıldı"));
         addButton(toolsRow2, "X11", v -> showX11Dialog());
         addButton(toolsRow2, "Teşhis", v -> runCommand("mio teshis"));
         addButton(toolsRow2, "Veriler", v -> showDataMigrationDialog());
         mRoot.addView(toolsRow2);
+
+        LinearLayout toolsRow3 = newRow();
+        addButton(toolsRow3, "Güncelle (Mio)", v -> showMioUpdateDialog());
+        addButton(toolsRow3, "Temel Paketler", v -> runCommand("mio temel-kur"));
+        mRoot.addView(toolsRow3);
 
         // ------------------------------------------------------------- ZeroTermux araçları ----
         addSection("Konteyner, QEMU, görevler");
@@ -1818,6 +1823,42 @@ public final class MioMenuActivity extends Activity {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private void showMioUpdateDialog() {
+        final String[] items = new String[]{
+            "1. APK'sız güncelle (Hızlı OTA: mio + betikler + paketler)",
+            "2. APK ile güncelle (Son Mio APK indir ve kur)",
+            "3. APK + Mio:X11 APK indir ve kur",
+            "4. Eski Mio sürümünden onar & yükselt (libc++, ncurses, dpkg)",
+            "5. Eski Mio için tek satır güncelleme komutu"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("Mio Güncelleme")
+            .setMessage("Eski Mio sürümlerinden 2 şekilde güncelleyebilirsin:\n"
+                + "• APK'sız: Terminaldeki mio, API betikleri, sarmalayıcılar, renkler ve paketleri canlı günceller.\n"
+                + "• APK ile: En yeni Mio APK'sını indirir ve kurulum ekranını açar.")
+            .setItems(items, (dialog, which) -> {
+                switch (which) {
+                    case 0:
+                        runCommand("mio guncelle apksiz");
+                        break;
+                    case 1:
+                        runCommand("mio guncelle apk");
+                        break;
+                    case 2:
+                        runCommand("mio guncelle apk --with-x11");
+                        break;
+                    case 3:
+                        runCommand("mio guncelle eski");
+                        break;
+                    default:
+                        runCommand("mio guncelle komut");
+                        break;
+                }
+            })
+            .setNegativeButton(android.R.string.cancel, null)
+            .show();
     }
 
     private void showX11Dialog() {
