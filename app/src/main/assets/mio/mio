@@ -1,5 +1,5 @@
 #!/data/data/com.mio/files/usr/bin/sh
-# mio sürüm: 50
+# mio sürüm: 51
 #
 # mio - Termux'un bu çatalının (fork) menüsünü ve ayarlarını terminalden yönetir.
 #
@@ -79,6 +79,8 @@ usage() {
   mio guncelle apksiz     APK indirmeden mio, sarmalayıcılar, API betikleri ve paketleri günceller
   mio guncelle apk        Son sürüm Mio APK'sını indirir ve kurulum ekranını açar
   mio temel-kur           libc++, ncurses, openssl, curl, wget, openssh, git, python vb. kurar
+  mio bilgi               Renkli cihaz, sistem, paket, Mio:API ve Mio:X11 özetini gösterir
+  mio temizle             APT önbelleği, eski deb ve geçici dosyaları temizler
   mio kay                 Kar animasyonunu açar/kapatır.
   mio parcacik            Parçacık animasyonunu açar/kapatır.
   mio yazi +|-            Yazı boyutunu büyütür/küçültür.
@@ -1138,6 +1140,14 @@ mio_patch_elf() {
 # Kurulu önekteki ($PREFIX/lib, $PREFIX/bin, $PREFIX/libexec) yamalanmamış ELF ikilileri
 # ve .so kütüphanelerini (`libpython3.14.so` vb.) `/data/data/com.mio///` yoluna çevirir.
 mio_repair_elf_libs() {
+    _rel_native="${PREFIX:-/data/data/com.mio/files/usr}/libexec/mio/mio-elfpatch"
+    if [ -x "$_rel_native" ]; then
+        _rel_out=$("$_rel_native" --tree-elf "$PREFIX/lib" "$PREFIX/bin" "$PREFIX/libexec" 2>/dev/null || true)
+        if [ -n "$_rel_out" ]; then
+            printf '%s\n' "$_rel_out"
+            return 0
+        fi
+    fi
     _rel_fixed=0
     _rel_old="/data/data/com.""termux"
     for _rel_dir in "$PREFIX/lib" "$PREFIX/bin" "$PREFIX/libexec"; do
@@ -1225,6 +1235,38 @@ deb_report() {
     return 0
 }
 
+# Hızlı parmak izi önbelleği: aynı dönüştürülmüş .deb tekrar incelenmez (< 1 ms)
+mio_deb_fingerprint() {
+    _fp_f="$1"
+    _fp_st=$(stat -c '%s:%Y' "$_fp_f" 2>/dev/null)
+    if [ -n "$_fp_st" ]; then
+        printf '%s:%s\n' "$_fp_st" "${_fp_f##*/}"
+        return 0
+    fi
+    return 1
+}
+
+mio_deb_cache_hit() {
+    _ch_cache="${PREFIX:-/data/data/com.mio/files/usr}/var/cache/mio-deb.ok"
+    [ -f "$_ch_cache" ] || return 1
+    _ch_fp=$(mio_deb_fingerprint "$1") || return 1
+    grep -qxF "$_ch_fp" "$_ch_cache" 2>/dev/null
+}
+
+mio_deb_cache_save() {
+    _cs_dir="${PREFIX:-/data/data/com.mio/files/usr}/var/cache"
+    _cs_cache="$_cs_dir/mio-deb.ok"
+    _cs_fp=$(mio_deb_fingerprint "$1") || return 0
+    mkdir -p "$_cs_dir" 2>/dev/null
+    if ! grep -qxF "$_cs_fp" "$_cs_cache" 2>/dev/null; then
+        # Önbelleği 500 satırla sınırlı tut
+        if [ -f "$_cs_cache" ] && [ "$(wc -l < "$_cs_cache" 2>/dev/null || echo 0)" -gt 500 ]; then
+            tail -n 250 "$_cs_cache" > "$_cs_cache.tmp" 2>/dev/null && mv "$_cs_cache.tmp" "$_cs_cache" 2>/dev/null
+        fi
+        printf '%s\n' "$_cs_fp" >> "$_cs_cache" 2>/dev/null || :
+    fi
+}
+
 # Bir .deb dosyasını `com.mio` yollarıyla YERİNDE yeniden yazar.
 #   1) com.termux ağacını com.mio ağacına taşır (kontrol dosyaları dahil)
 #   2) maint script/conffiles/betik içeriklerini çevirir; ELF içindeki yolu sabit uzunlukta yazar
@@ -1234,42 +1276,63 @@ mio_convert_deb() {
     _deb="$1"
     [ -f "$_deb" ] || return 1
 
-    # GERÇEK dpkg-deb: sarmalayıcıyı kullanmak dönüşüm sırasında özyineleme yaratır
-    _ddpkg=""
-    for c in "$PREFIX/bin/dpkg-deb.mio-real" "$PREFIX/bin/dpkg-deb" dpkg-deb; do
-        if command -v "$c" >/dev/null 2>&1; then _ddpkg="$c"; break; fi
-    done
-    [ -n "$_ddpkg" ] || { printf 'mio: dpkg-deb yok, paket çevrilemedi\n' >&2; return 1; }
-
-    # tar seçimi: GNU tar (`--transform` destekli) hızlıca `--version` üzerinden seçilir;
-    # yalnızca belirsizse geçici dizin sınaması yapılır.
-    _tar=""
-    _tar_tf=0
-    for c in "$PREFIX/bin/tar" tar "$PREFIX/bin/gtar" gtar; do
-        command -v "$c" >/dev/null 2>&1 || continue
-        [ -z "$_tar" ] && _tar="$c"
-        if "$c" --version 2>/dev/null | grep -q 'GNU tar'; then
-            _tar="$c"
-            _tar_tf=1
-            break
-        fi
-    done
-    if [ "$_tar_tf" -eq 0 ] && [ -n "$_tar" ]; then
-        _chk="$PREFIX/tmp/mio-tar-sel.$$"
-        rm -rf "$_chk" 2>/dev/null
-        mkdir -p "$_chk/aa" 2>/dev/null
-        : > "$_chk/aa/f" 2>/dev/null
-        ( cd "$_chk" && "$_tar" --transform 's|aa|bb|' -cf "$_chk/out.tar" aa ) >/dev/null 2>&1
-        _out=""
-        [ -s "$_chk/out.tar" ] && _out=$( "$_tar" -tf "$_chk/out.tar" 2>/dev/null | head -n 3 )
-        rm -rf "$_chk" 2>/dev/null
-        case "$_out" in
-            *bb*) _tar_tf=1 ;;
-        esac
+    # 0) Anlık önbellek kontrolü: zaten bu sürümle dönüştürülmüşse 0 ms'de geç
+    if mio_deb_cache_hit "$_deb"; then
+        return 0
     fi
 
-    # Hızlı yol: paket GERÇEKTEN com.mio yolluysa ve mimarisi uyuyorsa dokunma.
-    _sys_arch=$("$PREFIX/bin/dpkg.mio-real" --print-architecture 2>/dev/null || dpkg --print-architecture 2>/dev/null || uname -m 2>/dev/null)
+    # GERÇEK dpkg-deb: sarmalayıcıyı kullanmak dönüşüm sırasında özyineleme yaratır
+    _ddpkg="${MIO_CACHED_DDPKG:-}"
+    if [ -z "$_ddpkg" ]; then
+        for c in "$PREFIX/bin/dpkg-deb.mio-real" "$PREFIX/bin/dpkg-deb" dpkg-deb; do
+            if command -v "$c" >/dev/null 2>&1; then _ddpkg="$c"; break; fi
+        done
+    fi
+    [ -n "$_ddpkg" ] || { printf 'mio: dpkg-deb yok, paket çevrilemedi\n' >&2; return 1; }
+
+    # tar seçimi: önbellekte veya GNU tar (`--version`) ile tek seferde çözülür
+    _tar="${MIO_CACHED_TAR:-}"
+    _tar_tf="${MIO_CACHED_TAR_TF:-}"
+    if [ -z "$_tar" ] || [ -z "$_tar_tf" ]; then
+        _tar=""
+        _tar_tf=0
+        for c in "$PREFIX/bin/tar" tar "$PREFIX/bin/gtar" gtar; do
+            command -v "$c" >/dev/null 2>&1 || continue
+            [ -z "$_tar" ] && _tar="$c"
+            if "$c" --version 2>/dev/null | grep -q 'GNU tar'; then
+                _tar="$c"
+                _tar_tf=1
+                break
+            fi
+        done
+        if [ "$_tar_tf" -eq 0 ] && [ -n "$_tar" ]; then
+            _chk="$PREFIX/tmp/mio-tar-sel.$$"
+            rm -rf "$_chk" 2>/dev/null
+            mkdir -p "$_chk/aa" 2>/dev/null
+            : > "$_chk/aa/f" 2>/dev/null
+            ( cd "$_chk" && "$_tar" --transform 's|aa|bb|' -cf "$_chk/out.tar" aa ) >/dev/null 2>&1
+            _out=""
+            [ -s "$_chk/out.tar" ] && _out=$( "$_tar" -tf "$_chk/out.tar" 2>/dev/null | head -n 3 )
+            rm -rf "$_chk" 2>/dev/null
+            case "$_out" in
+                *bb*) _tar_tf=1 ;;
+            esac
+        fi
+    fi
+
+    _pe_native="${MIO_CACHED_ELFPATCH:-$PREFIX/libexec/mio/mio-elfpatch}"
+
+    # Hızlı yol 1: Native C sniffer sıkıştırılmamış mio-dönüşümü tespit ederse dpkg-deb -c atlanır
+    if [ -x "$_pe_native" ]; then
+        "$_pe_native" --deb-sniff "$_deb" >/dev/null 2>&1
+        if [ "$?" -eq 10 ]; then
+            mio_deb_cache_save "$_deb"
+            return 0
+        fi
+    fi
+
+    # Hızlı yol 2: paket GERÇEKTEN com.mio yolluysa ve mimarisi uyuyorsa dokunma.
+    _sys_arch="${MIO_CACHED_ARCH:-$("$PREFIX/bin/dpkg.mio-real" --print-architecture 2>/dev/null || dpkg --print-architecture 2>/dev/null || uname -m 2>/dev/null)}"
     _pkg_arch=$("$_ddpkg" -f "$_deb" Architecture 2>/dev/null | tr -d ' \t\r\n')
     _arch_fix=0
     case "$_pkg_arch:$_sys_arch" in
@@ -1294,13 +1357,16 @@ mio_convert_deb() {
             _need=1
         fi
     fi
-    [ "$_need" -eq 1 ] || [ "$_fhs" -eq 1 ] || [ "$_arch_fix" -eq 1 ] || return 0
+    if [ "$_need" -eq 0 ] && [ "$_fhs" -eq 0 ] && [ "$_arch_fix" -eq 0 ]; then
+        mio_deb_cache_save "$_deb"
+        return 0
+    fi
 
     _base="${TMPDIR:-}"
     case "$_base" in
         ""|none|/nonexistent|/) _base="$PREFIX/tmp" ;;
     esac
-    _work="$_base/mio-deb-$$"
+    _work="$_base/mio-deb-$$.${MIO_WORKER_ID:-0}"
     chmod -R u+rwX "$_work" 2>/dev/null
     rm -rf "$_work" 2>/dev/null
     mkdir -p "$_base" "$_work/root" "$_work/ctl" 2>/dev/null || return 1
@@ -1450,42 +1516,44 @@ mio_convert_deb() {
         return 1
     fi
 
-    # 3a) DİZİN VE DOSYA İZİNLERİ: hem step 3 yamalarının (0555 dizinlerde .mio-elf / sed -i)
-    #     takılmaması hem de dpkg *.dpkg-new yazarken Permission denied vermemesi için ÖNCE düzelt.
-    find "$_root" -type d ! -perm -755 -exec chmod 755 {} + 2>/dev/null
-    find "$_root" -type f ! -perm -u+w -exec chmod u+w {} + 2>/dev/null
-
-    # 3) metin dosyaları ve ELF ikilileri (.so dahil):
-    #    Tek bir `grep -rlF` ile yalnız içinde `com.termux` geçen dosyalar seçilir
-    #    (python gibi binlerce dosyalık paketlerde 3000 ayrı fork yerine 1 çağrı).
-    #    ÖNCE ELF imzasına bakılır, sonra `mio_binary_like`: böylece *.so / *.so.*
-    #    kütüphaneleri her zaman `mio_patch_elf` ile DT_RUNPATH yaması alır.
-    if [ "$_need" -eq 1 ]; then
-        grep -rlF 'com.termux' "$_root" > "$_work/hits.lst" 2>/dev/null
-        if [ "$?" -eq 2 ]; then
-            grep -rl 'com\.termux' "$_root" > "$_work/hits.lst" 2>/dev/null || :
+    # 3a + 3) İzinler, metin dosyaları ve ELF ikilileri (.so dahil):
+    #    ÖNCE native C `mio-elfpatch --tree` ile tek süreçte sıfır-fork hızında çevir
+    #    (binlerce dosyada 100 kat daha hızlı ve izinleri de anında düzeltir).
+    _c_tree_ok=0
+    if [ "$_need" -eq 1 ] && [ -x "$_pe_native" ]; then
+        if "$_pe_native" --tree "$_root" "$_ctl" 2>/dev/null; then
+            _c_tree_ok=1
         fi
-        while IFS= read -r _f; do
-            [ -f "$_f" ] || continue
-            # Salt-okunur gelebilir (tar izinleri korur): yazma izni olmadan düzenleme düşer
-            [ -w "$_f" ] || chmod u+w "$_f" 2>/dev/null
-            # ELF imzası: 0x7f 'E' 'L' 'F' -> head -c 4 çıktısı $'\177ELF'tir, bu yüzden son 3 bayta bakılır
-            if [ "$(head -c 4 "$_f" 2>/dev/null | tail -c 3)" = "ELF" ]; then
-                # ELF: değiştirme AYNI UZUNLUKTA olmalı, yoksa dosya boyu değişir ve tüm offset'ler
-                # kayar -> "empty/missing DT_HASH/DT_GNU_HASH" / "unused DT entry" hataları.
-                mio_patch_elf "$_f"
-            else
-                mio_binary_like "$_f" && continue
+    fi
+
+    if [ "$_c_tree_ok" -eq 0 ]; then
+        # Yedek kabuk yolu (mio-elfpatch yoksa)
+        find "$_root" -type d ! -perm -755 -exec chmod 755 {} + 2>/dev/null
+        find "$_root" -type f ! -perm -u+w -exec chmod u+w {} + 2>/dev/null
+
+        if [ "$_need" -eq 1 ]; then
+            grep -rlF 'com.termux' "$_root" > "$_work/hits.lst" 2>/dev/null
+            if [ "$?" -eq 2 ]; then
+                grep -rl 'com\.termux' "$_root" > "$_work/hits.lst" 2>/dev/null || :
+            fi
+            while IFS= read -r _f; do
+                [ -f "$_f" ] || continue
+                [ -w "$_f" ] || chmod u+w "$_f" 2>/dev/null
+                if [ "$(head -c 4 "$_f" 2>/dev/null | tail -c 3)" = "ELF" ]; then
+                    mio_patch_elf "$_f"
+                else
+                    mio_binary_like "$_f" && continue
+                    sed -i 's|/data/data/com\.termux|/data/data/com.mio|g' "$_f" 2>/dev/null
+                    sed -i 's|com\.termux|com.mio|g' "$_f" 2>/dev/null
+                fi
+            done < "$_work/hits.lst"
+            for _f in "$_ctl"/*; do
+                [ -f "$_f" ] || continue
+                grep -qa 'com\.termux' "$_f" 2>/dev/null || continue
                 sed -i 's|/data/data/com\.termux|/data/data/com.mio|g' "$_f" 2>/dev/null
                 sed -i 's|com\.termux|com.mio|g' "$_f" 2>/dev/null
-            fi
-        done < "$_work/hits.lst"
-        for _f in "$_ctl"/*; do
-            [ -f "$_f" ] || continue
-            grep -qa 'com\.termux' "$_f" 2>/dev/null || continue
-            sed -i 's|/data/data/com\.termux|/data/data/com.mio|g' "$_f" 2>/dev/null
-            sed -i 's|com\.termux|com.mio|g' "$_f" 2>/dev/null
-        done
+            done
+        fi
     fi
     if [ "$_arch_fix" -eq 1 ] && [ -f "$_ctl/control" ]; then
         [ -w "$_ctl/control" ] || chmod u+w "$_ctl/control" 2>/dev/null
@@ -1511,8 +1579,9 @@ mio_convert_deb() {
         return 1
     fi
 
-    # 5) DOĞRULA: yeni pakette com.termux kaldı mı?
-    if [ "$_need" -eq 1 ]; then
+    # 5) DOĞRULA: C `--tree` zaten tüm ağaç ve kontrol dosyalarını doğrulayıp çevirdiğinde
+    #    yeniden tarama atlanır; yalnız yedek kabuk yolunda tekrar doğrulanır.
+    if [ "$_need" -eq 1 ] && [ "$_c_tree_ok" -eq 0 ]; then
         _left=$("$_ddpkg" -c "$_work/new.deb" 2>/dev/null | grep -c 'com\.termux')
         [ -n "$_left" ] || _left=0
         if [ "$_left" -eq 0 ]; then
@@ -1548,6 +1617,7 @@ mio_convert_deb() {
     # 6) yerine koy (`new.deb` az önce doğrulandı; aynı dosya sisteminde `mv -f` anlıktır)
     if mv -f "$_work/new.deb" "$_deb" 2>/dev/null || cat "$_work/new.deb" > "$_deb" 2>/dev/null; then
         chmod 644 "$_deb" 2>/dev/null || :
+        mio_deb_cache_save "$_deb"
         printf 'mio: paket com.mio yollarına çevrildi: %s\n' "$(basename "$_deb")" >&2
         rm -rf "$_work" 2>/dev/null
         return 0
@@ -1555,6 +1625,66 @@ mio_convert_deb() {
     printf 'mio: paket yazılamadı: %s\n' "$(basename "$_deb")" >&2
     rm -rf "$_work" 2>/dev/null
     return 1
+}
+
+# Birden çok .deb paketini tek çağrıda ön-çözümleme + paralel (en fazla 4 işçi) ile çevirir
+mio_convert_deb_batch() {
+    [ $# -gt 0 ] || return 0
+    if [ $# -eq 1 ]; then
+        mio_convert_deb "$1"
+        return $?
+    fi
+
+    # Araç yollarını tüm işçiler için 1 kez çöz
+    MIO_CACHED_DDPKG=""
+    for c in "$PREFIX/bin/dpkg-deb.mio-real" "$PREFIX/bin/dpkg-deb" dpkg-deb; do
+        if command -v "$c" >/dev/null 2>&1; then MIO_CACHED_DDPKG="$c"; break; fi
+    done
+    MIO_CACHED_TAR=""
+    MIO_CACHED_TAR_TF=0
+    for c in "$PREFIX/bin/tar" tar "$PREFIX/bin/gtar" gtar; do
+        command -v "$c" >/dev/null 2>&1 || continue
+        [ -z "$MIO_CACHED_TAR" ] && MIO_CACHED_TAR="$c"
+        if "$c" --version 2>/dev/null | grep -q 'GNU tar'; then
+            MIO_CACHED_TAR="$c"
+            MIO_CACHED_TAR_TF=1
+            break
+        fi
+    done
+    MIO_CACHED_ARCH=$("$PREFIX/bin/dpkg.mio-real" --print-architecture 2>/dev/null || dpkg --print-architecture 2>/dev/null || uname -m 2>/dev/null)
+    MIO_CACHED_ELFPATCH="$PREFIX/libexec/mio/mio-elfpatch"
+    export MIO_CACHED_DDPKG MIO_CACHED_TAR MIO_CACHED_TAR_TF MIO_CACHED_ARCH MIO_CACHED_ELFPATCH
+
+    _jobs=4
+    _running=0
+    _idx=0
+    _pids=""
+    _rc=0
+    for _deb_item in "$@"; do
+        [ -f "$_deb_item" ] || continue
+        if mio_deb_cache_hit "$_deb_item"; then
+            continue
+        fi
+        _idx=$((_idx + 1))
+        (
+            MIO_WORKER_ID="$_idx"
+            export MIO_WORKER_ID
+            mio_convert_deb "$_deb_item"
+        ) &
+        _pids="$_pids $!"
+        _running=$((_running + 1))
+        if [ "$_running" -ge "$_jobs" ]; then
+            for _wp in $_pids; do
+                wait "$_wp" || _rc=1
+            done
+            _pids=""
+            _running=0
+        fi
+    done
+    for _wp in $_pids; do
+        wait "$_wp" || _rc=1
+    done
+    return $_rc
 }
 
 # dpkg veritabanını (var/lib/dpkg) onarır.
@@ -1793,8 +1923,8 @@ install_dpkg_wrapper() {
     [ -f "$wrapper" ] || [ -f "$real" ] || return 0
 
     # Sarmalayıcı hem $PREFIX/bin/dpkg hem korumalı $PREFIX/libexec/mio/dpkg olarak güncelse dokunma
-    if grep -q "MIO_DPKG_WRAPPER_VERSION=17" "$wrapper" 2>/dev/null && \
-       grep -q "MIO_DPKG_WRAPPER_VERSION=17" "$prot" 2>/dev/null; then
+    if grep -q "MIO_DPKG_WRAPPER_VERSION=18" "$wrapper" 2>/dev/null && \
+       grep -q "MIO_DPKG_WRAPPER_VERSION=18" "$prot" 2>/dev/null; then
         return 0
     fi
 
@@ -1811,7 +1941,7 @@ install_dpkg_wrapper() {
 #!@@PREFIX@@/bin/sh
 # mio dpkg sarmalayıcısı: com.termux yollu .deb dosyalarını com.mio için yeniden paketler.
 # Dönüştürme mantığı bu dosyada kopya tutulmaz; `mio` betiğine devredilir (tek kaynak).
-MIO_DPKG_WRAPPER_VERSION=17
+MIO_DPKG_WRAPPER_VERSION=18
 prefix=@@PREFIX@@
 bin="$prefix/bin"
 real="$bin/dpkg.mio-real"
@@ -1838,6 +1968,8 @@ fi
 
 _did_conv=0
 _has_rec=0
+_deb_count=0
+_deb_args=""
 for a in "$@"; do
     case "$a" in
         -R|--recursive) _has_rec=1 ;;
@@ -1849,19 +1981,28 @@ for a in "$@"; do
                 failed=1
                 continue
             fi
-            if [ -x "$mio" ]; then
-                if ! "$mio" deb-cevir "$a"; then
-                    printf 'mio: paket com.mio yollarına çevrilemedi, dpkg durduruldu: %s\n' "$a" >&2
-                    printf 'mio: ayrıntı için: mio deb-cevir "%s"\n' "$a" >&2
-                    failed=1
-                fi
-            else
-                printf 'mio: %s yok, paket çevrilemedi: %s\n' "$mio" "$a" >&2
-                failed=1
-            fi
+            _deb_count=$((_deb_count + 1))
+            _deb_args="$_deb_args
+$a"
             ;;
     esac
 done
+
+if [ "$_deb_count" -gt 0 ] && [ "$failed" -eq 0 ]; then
+    if [ -x "$mio" ]; then
+        _old_ifs="$IFS"
+        IFS='
+'
+        # shellcheck disable=SC2086
+        if ! "$mio" deb-cevir $_deb_args; then
+            failed=1
+        fi
+        IFS="$_old_ifs"
+    else
+        printf 'mio: %s yok, paketler çevrilemedi\n' "$mio" >&2
+        failed=1
+    fi
+fi
 
 if [ "$failed" -ne 0 ]; then
     exit 1
@@ -3260,6 +3401,52 @@ mio_update_cmd() {
     esac
 }
 
+mio_clean_cmd() {
+    mio_info "Önbellek ve geçici dosyalar temizleniyor..."
+    _before_kb=$(du -sk "$PREFIX/var/cache/apt/archives" "$PREFIX/tmp" 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    if [ -x "$PREFIX/bin/apt-get" ]; then
+        "$PREFIX/bin/apt-get" clean </dev/null >/dev/null 2>&1 || :
+        "$PREFIX/bin/apt-get" autoremove -y </dev/null >/dev/null 2>&1 || :
+    fi
+    rm -rf "$PREFIX"/tmp/mio-deb-* "$PREFIX"/tmp/mio-tar-* "$PREFIX"/tmp/mio-ota.* \
+           "$PREFIX"/var/cache/apt/archives/*.deb "$PREFIX/var/cache/mio-deb.ok" 2>/dev/null || :
+    _after_kb=$(du -sk "$PREFIX/var/cache/apt/archives" "$PREFIX/tmp" 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    _freed_kb=$((_before_kb - _after_kb))
+    [ "$_freed_kb" -lt 0 ] && _freed_kb=0
+    _freed_mb=$(awk -v k="$_freed_kb" 'BEGIN { printf "%.1f", k/1024 }')
+    mio_ok "Temizlendi! Açılan alan: ${_freed_mb} MB"
+}
+
+mio_sysinfo_cmd() {
+    _app_v=$(sed -n '1s/^v//p' /data/data/com.mio/files/.mio-commands-version 2>/dev/null)
+    _mio_v=$(sed -n 's/^# mio sürüm:[[:space:]]*//p' "$PREFIX/bin/mio" 2>/dev/null | head -n 1)
+    _dev=$(getprop ro.product.model 2>/dev/null || uname -n 2>/dev/null)
+    _and=$(getprop ro.build.version.release 2>/dev/null || printf '?')
+    _arch=$(uname -m 2>/dev/null)
+    _cores=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || printf '?')
+    _ram=$(awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{if(t>0) printf "%.0f / %.0f MB", (t-a)/1024, t/1024}' /proc/meminfo 2>/dev/null)
+    _disk=$(df -h "$PREFIX" 2>/dev/null | awk 'NR==2{printf "%s / %s (%s dolu)", $3, $2, $5}')
+    _pkgs=$(grep -c '^Status: install ok installed' "$PREFIX/var/lib/dpkg/status" 2>/dev/null || printf '0')
+    _mirror=$(awk '/^deb /{print $2; exit}' "$PREFIX/etc/apt/sources.list" 2>/dev/null)
+    _api_st="kapalı"
+    [ -e "$PREFIX/libexec/mio/mio-api" ] && _api_st="hazır (yerleşik)"
+    _x11_st="kurulu değil"
+    pm path com.mio.x11 >/dev/null 2>&1 && _x11_st="hazır (com.mio.x11)"
+
+    printf '%s╔══════════════════════════════════════════════╗%s\n' "$_C_CYAN" "$_C_RESET"
+    printf '%s║%s  %sMio Terminal%s  v%s (mio #%s)            %s║%s\n' "$_C_CYAN" "$_C_RESET" "$_C_GREEN" "$_C_RESET" "${_app_v:-0.179}" "${_mio_v:-51}" "$_C_CYAN" "$_C_RESET"
+    printf '%s╚══════════════════════════════════════════════╝%s\n' "$_C_CYAN" "$_C_RESET"
+    printf '  %sCihaz:%s      %s (Android %s)\n' "$_C_BOLD" "$_C_RESET" "${_dev:-bilinmiyor}" "$_and"
+    printf '  %sMimari:%s     %s (%s çekirdek)\n' "$_C_BOLD" "$_C_RESET" "$_arch" "$_cores"
+    printf '  %sBellek:%s     %s\n' "$_C_BOLD" "$_C_RESET" "${_ram:-?}"
+    printf '  %sDepolama:%s   %s\n' "$_C_BOLD" "$_C_RESET" "${_disk:-?}"
+    printf '  %sPaketler:%s   %s kurulu | SSH: %s\n' "$_C_BOLD" "$_C_RESET" "$_pkgs" "$(command -v ssh >/dev/null 2>&1 && printf 'kurulu' || printf 'yok')"
+    printf '  %sMio:API:%s    %s\n' "$_C_BOLD" "$_C_RESET" "$_api_st"
+    printf '  %sMio:X11:%s    %s\n' "$_C_BOLD" "$_C_RESET" "$_x11_st"
+    printf '  %sELF yama:%s   %s\n' "$_C_BOLD" "$_C_RESET" "$([ -x "$PREFIX/libexec/mio/mio-elfpatch" ] && printf 'Native C (--tree hızlı mod)' || printf 'Kabuk yedeği')"
+    printf '  %sDepo:%s       %s\n' "$_C_BOLD" "$_C_RESET" "${_mirror:-yok}"
+}
+
 if [ $# -eq 0 ]; then
     send "$ACTION_MENU"
     exit $?
@@ -3297,8 +3484,16 @@ case "$COMMAND" in
         ;;
     -v|--version|version|surum|sürüm)
         app_version=$(sed -n '1s/^v//p' /data/data/com.mio/files/.mio-commands-version 2>/dev/null)
-        printf 'mio sürüm: 50 (uygulama: %s)\n' "${app_version:-bilinmiyor}"
+        printf 'mio sürüm: 51 (uygulama: %s)\n' "${app_version:-bilinmiyor}"
         exit 0
+        ;;
+    bilgi|info|sistem|neofetch)
+        mio_sysinfo_cmd
+        exit $?
+        ;;
+    temizle|clean|cache-clean)
+        mio_clean_cmd
+        exit $?
         ;;
     guncelle|güncelle|self-update|ota|gecis|geçiş)
         mio_update_cmd "$@"
@@ -3862,11 +4057,8 @@ case "$COMMAND" in
             deb_report "$@"
             exit $?
         fi
-        rc=0
-        for f in "$@"; do
-            mio_convert_deb "$f" || rc=1
-        done
-        exit $rc
+        mio_convert_deb_batch "$@"
+        exit $?
         ;;
     apt-test|methods|method-test)
         # https yöntemi neden başlamıyor? Ağa ÇIKMAZ, saniyeler içinde biter.

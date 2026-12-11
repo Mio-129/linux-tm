@@ -367,6 +367,8 @@ public final class MioMenuActivity extends Activity {
         LinearLayout toolsRow3 = newRow();
         addButton(toolsRow3, "Güncelle (Mio)", v -> showMioUpdateDialog());
         addButton(toolsRow3, "Temel Paketler", v -> runCommand("mio temel-kur"));
+        addButton(toolsRow3, "Sistem bilgisi", v -> runCommand("mio bilgi"));
+        addButton(toolsRow3, "Önbelleği temizle", v -> runCommand("mio temizle"));
         mRoot.addView(toolsRow3);
 
         // ------------------------------------------------------------- ZeroTermux araçları ----
