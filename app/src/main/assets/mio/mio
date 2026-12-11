@@ -78,7 +78,8 @@ usage() {
   mio guncelle            Eski Mio'dan güncelleme (1: APK'sız OTA, 2: APK indir/kur, 3: Onar)
   mio guncelle apksiz     APK indirmeden mio, sarmalayıcılar, API betikleri ve paketleri günceller
   mio guncelle apk        Son sürüm Mio APK'sını indirir ve kurulum ekranını açar
-  mio temel-kur           libc++, ncurses, openssl, curl, wget, openssh, git, python vb. kurar
+  mio temel-kur           libc++, ncurses, openssl, openssh, ffmpeg/medya lib'leri ve geliştirici araçlarını kurar
+  mio libs-kur            Tüm sistem/medya/grafik lib paketlerini (ffmpeg, pulseaudio, vulkan, gdk-pixbuf...) kurar
   mio bilgi               Renkli cihaz, sistem, paket, Mio:API ve Mio:X11 özetini gösterir
   mio temizle             APT önbelleği, eski deb ve geçici dosyaları temizler
   mio kay                 Kar animasyonunu açar/kapatır.
@@ -2671,7 +2672,7 @@ send() {
 }
 
 diagnose() {
-    printf 'mio sürüm: 50 (menü, ses, paketler, mio apt/pkg/install, Mio:API + Mio:X11, OTA+APK güncelleme, renkli komutlar)\n'
+    printf 'mio sürüm: 52 (menü, ses, paketler, mio apt/pkg/install, Mio:API + Mio:X11, OTA+APK güncelleme, renkli komutlar)\n'
     printf 'PREFIX: %s\n' "$PREFIX"
     printf 'HOME:   %s\n' "$HOME"
     app_version=$(sed -n '1s/^v//p' /data/data/com.mio/files/.mio-commands-version 2>/dev/null)
@@ -3158,8 +3159,27 @@ mio_detect_apk_abi() {
     esac
 }
 
+mio_install_core_libs() {
+    mio_info "Sistem, medya ve grafik lib paketleri kuruluyor (ffmpeg, pulseaudio, dbus, vulkan, libarchive...)..."
+    fix_sources >/dev/null 2>&1
+    mio_repair_dpkg_db
+    mio_ensure_apt_lists || {
+        mio_err "Depo listesi güncellenemedi. 'mio apt-fix' çalıştırın."
+        return 1
+    }
+    _lib_pkgs="dbus libarchive libffi libsqlite libxml2 pcre2 readline zlib zstd pulseaudio alsa-lib ffmpeg gdk-pixbuf librsvg pango libjpeg-turbo libpng libwebp libtiff giflib libssh littlecms luajit mesa-vulkan-icd-swrast vulkan-loader-generic"
+    MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 $_lib_pkgs || {
+        for _p in $_lib_pkgs; do
+            MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 "$_p" || :
+        done
+    }
+    _patched=$(mio_repair_elf_libs)
+    mio_ok "Sistem/medya lib paketleri kuruldu! (ELF yama: ${_patched:-0})"
+    return 0
+}
+
 mio_install_extra_packages() {
-    mio_info "Temel ve gelişmiş paketler kuruluyor (libc++, ncurses, openssl, openssh ve daha fazlası)..."
+    mio_info "Temel ve gelişmiş paketler kuruluyor (libc++, ncurses, openssl, openssh, lib'ler ve daha fazlası)..."
     fix_sources >/dev/null 2>&1
     mio_repair_dpkg_db
     mio_ensure_apt_lists || {
@@ -3170,14 +3190,17 @@ mio_install_extra_packages() {
     _core_pkgs="libc++ ncurses ncurses-utils openssl curl wget openssh git nano"
     _extra_pkgs="vim python nodejs tmux htop zip unzip tar jq tree proot"
 
-    mio_info "1/2 Çekirdek paketler kuruluyor/yükseltiliyor: $_core_pkgs"
+    mio_info "1/3 Çekirdek paketler kuruluyor/yükseltiliyor: $_core_pkgs"
     MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 $_core_pkgs || {
         for _p in $_core_pkgs; do
             MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 "$_p" || :
         done
     }
 
-    mio_info "2/2 Ekstra araç paketleri kuruluyor: $_extra_pkgs"
+    mio_info "2/3 Sistem, medya ve grafik lib paketleri kuruluyor..."
+    mio_install_core_libs || :
+
+    mio_info "3/3 Ekstra araç paketleri kuruluyor: $_extra_pkgs"
     MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 $_extra_pkgs || {
         for _p in $_extra_pkgs; do
             MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 "$_p" || :
@@ -3484,8 +3507,12 @@ case "$COMMAND" in
         ;;
     -v|--version|version|surum|sürüm)
         app_version=$(sed -n '1s/^v//p' /data/data/com.mio/files/.mio-commands-version 2>/dev/null)
-        printf 'mio sürüm: 51 (uygulama: %s)\n' "${app_version:-bilinmiyor}"
+        printf 'mio sürüm: 52 (uygulama: %s)\n' "${app_version:-bilinmiyor}"
         exit 0
+        ;;
+    libs-kur|lib-kur|libler-kur)
+        mio_install_core_libs "$@"
+        exit $?
         ;;
     bilgi|info|sistem|neofetch)
         mio_sysinfo_cmd

@@ -157,31 +157,31 @@ public final class MioBootstrap {
         if (sBaseToolsAttempted) return;
         sBaseToolsAttempted = true;
 
-        File marker = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "var/lib/dpkg/.mio-base-tools-v2-done");
+        File marker = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "var/lib/dpkg/.mio-base-tools-v3-done");
         File curl = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "curl");
         File wget = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "wget");
         File ssh = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "ssh");
-        File git = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "git");
-        File nano = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "nano");
-        if (marker.isFile() && curl.isFile() && wget.isFile() && ssh.isFile()) return;
-        if (curl.isFile() && wget.isFile() && ssh.isFile() && git.isFile() && nano.isFile()) {
-            if (marker.getParentFile() != null && marker.getParentFile().isDirectory()) {
-                writeBytes(marker, new byte[]{'2', '\n'});
-            }
-            return;
-        }
+        File ffmpeg = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "ffmpeg");
+        if (marker.isFile() && curl.isFile() && wget.isFile() && ssh.isFile() && ffmpeg.isFile()) return;
 
         File sh = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "sh");
         if (!sh.isFile()) return;
 
         Process process = null;
         try {
+            String phase1 = "curl wget libc++ ncurses ncurses-utils openssl openssh git nano";
+            String phase2 = "dbus libarchive libffi libsqlite libxml2 pcre2 readline zlib zstd "
+                + "pulseaudio alsa-lib ffmpeg gdk-pixbuf librsvg pango libjpeg-turbo libpng "
+                + "libwebp libtiff giflib libssh littlecms luajit mesa-vulkan-icd-swrast vulkan-loader-generic";
             String cmd = "for _pc in /proc/[0-9]*/cmdline; do "
                 + "[ -r \"$_pc\" ] || continue; "
                 + "if tr '\\000' ' ' < \"$_pc\" 2>/dev/null | grep -qE 'dpkg\\.mio-real|apt\\.mio-real|apt-get\\.mio-real'; then exit 0; fi; "
                 + "done; "
                 + "(ls \"$PREFIX/var/lib/apt/lists/\"*Packages* >/dev/null 2>&1 || apt-get update -qq) && "
-                + "apt-get install -y -qq -o DPkg::Lock::Timeout=60 curl wget libc++ ncurses ncurses-utils openssl openssh git nano";
+                + "(apt-get install -y -qq -o DPkg::Lock::Timeout=60 " + phase1 + " || "
+                + "for _p in " + phase1 + "; do apt-get install -y -qq -o DPkg::Lock::Timeout=60 \"$_p\" || true; done) && "
+                + "(apt-get install -y -qq -o DPkg::Lock::Timeout=60 " + phase2 + " || "
+                + "for _p in " + phase2 + "; do apt-get install -y -qq -o DPkg::Lock::Timeout=60 \"$_p\" || true; done)";
             ProcessBuilder builder = new ProcessBuilder(sh.getAbsolutePath(), "-c", cmd);
             builder.redirectErrorStream(true);
             builder.redirectOutput(new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "tmp/mio-base-tools.log"));
@@ -195,15 +195,15 @@ public final class MioBootstrap {
                 + TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + ":/system/bin:/system/xbin");
             builder.environment().remove("LD_PRELOAD");
             process = builder.start();
-            boolean finished = process.waitFor(180, java.util.concurrent.TimeUnit.SECONDS);
+            boolean finished = process.waitFor(300, java.util.concurrent.TimeUnit.SECONDS);
             if (!finished) {
                 process.destroy();
-            } else if (curl.isFile() && wget.isFile() && ssh.isFile()
+            } else if (curl.isFile() && wget.isFile() && ssh.isFile() && ffmpeg.isFile()
                     && marker.getParentFile() != null && marker.getParentFile().isDirectory()) {
-                writeBytes(marker, new byte[]{'2', '\n'});
+                writeBytes(marker, new byte[]{'3', '\n'});
             }
         } catch (Exception e) {
-            Logger.logWarn(LOG_TAG, "Failed to install base tools: " + e.getMessage());
+            Logger.logWarn(LOG_TAG, "Failed to install base tools and libs: " + e.getMessage());
         } finally {
             if (process != null) process.destroy();
         }
