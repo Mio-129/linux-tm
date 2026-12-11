@@ -82,6 +82,9 @@ Kullanım: mio [komut]
   mio deb-cevir <deb>     .deb içindeki com.termux yollarını com.mio yapar
   mio deb-cevir -t <deb>  Paketin neden çevrilemediğini söyler (hiçbir şeyi değiştirmez)
   mio depo hizli          Depoları ölçüp en hızlısını seçer
+  mio api [durum|test]    Mio:API köprüsünü kontrol eder / test eder
+  mio x11 [durum|kur|apk|baslat|durdur]
+                          Mio:X11 kurulumunu ve masaüstünü yönetir
   mio teshis              Komutların kurulu olup olmadığını ve sürümünü gösterir.
   mio menuler             Yan menüleri gösterir/gizler.
   mio oturum              Yeni oturum açar.
@@ -1943,6 +1946,46 @@ MIO_EOF
     return 0
 }
 
+mio_refresh_api_x11_links() {
+    _mio_libexec="$PREFIX/libexec/mio"
+    _mio_api_bin="$_mio_libexec/mio-api"
+    _mio_x11_bin="$_mio_libexec/mio-x11-loader"
+
+    if [ -e "$_mio_api_bin" ]; then
+        mkdir -p "$PREFIX/libexec" 2>/dev/null
+        rm -f "$PREFIX/libexec/termux-api" "$PREFIX/libexec/termux-api-broadcast" 2>/dev/null
+        ln -sf "$_mio_api_bin" "$PREFIX/libexec/termux-api" 2>/dev/null || cp "$_mio_api_bin" "$PREFIX/libexec/termux-api" 2>/dev/null
+        ln -sf "$_mio_api_bin" "$PREFIX/libexec/termux-api-broadcast" 2>/dev/null || cp "$_mio_api_bin" "$PREFIX/libexec/termux-api-broadcast" 2>/dev/null
+        chmod 755 "$PREFIX/libexec/termux-api" "$PREFIX/libexec/termux-api-broadcast" 2>/dev/null || :
+
+        for _ks in termux-api-start termux-api-stop; do
+            _kf="$PREFIX/bin/$_ks"
+            if [ -f "$_kf" ] && grep -q 'com\.termux\.api' "$_kf" 2>/dev/null; then
+                _svc_cmd="startservice"
+                [ "$_ks" = "termux-api-stop" ] && _svc_cmd="stopservice"
+                printf '#!%s/bin/sh\nam %s -n com.mio/com.termux.api.KeepAliveService\n' "$PREFIX" "$_svc_cmd" > "$_kf" 2>/dev/null
+                chmod 755 "$_kf" 2>/dev/null || :
+            fi
+        done
+    fi
+
+    if [ -e "$_mio_x11_bin" ]; then
+        mkdir -p "$PREFIX/bin" 2>/dev/null
+        _x11_target=$(readlink "$_mio_x11_bin" 2>/dev/null || printf '%s' "$_mio_x11_bin")
+        for _xb in termux-x11 termux-x11-preference; do
+            _xp="$PREFIX/bin/$_xb"
+            rm -f "$_xp" 2>/dev/null
+            if ! ln -sf "$_x11_target" "$_xp" 2>/dev/null; then
+                _sh_x11="$PREFIX/bin/bash"
+                [ -x "$_sh_x11" ] || _sh_x11="$PREFIX/bin/sh"
+                printf '#!%s\nexec -a %s %s "$@"\n' "$_sh_x11" "$_xb" "$_x11_target" > "$_xp" 2>/dev/null
+                chmod 755 "$_xp" 2>/dev/null || :
+            fi
+        done
+    fi
+    return 0
+}
+
 install_apt_wrappers() {
     mio_repair_dpkg_db
     mio_fix_prefix_perms
@@ -1951,6 +1994,7 @@ install_apt_wrappers() {
     install_apt_wrapper apt-get
     install_dpkg_wrapper
     install_dpkg_deb_wrapper
+    mio_refresh_api_x11_links
     return 0
 }
 
@@ -2405,7 +2449,7 @@ send() {
 }
 
 diagnose() {
-    printf 'mio sürüm: 48 (menü, ses, paketler, mio apt/pkg/install, NDK+od/awk ELF yama, Debian/FHS+arm64, hızlı deb-cevir, sessiz bootstrap)\n'
+    printf 'mio sürüm: 49 (menü, ses, paketler, mio apt/pkg/install, Mio:API + Mio:X11, NDK+od/awk ELF yama, Debian/FHS+arm64)\n'
     printf 'PREFIX: %s\n' "$PREFIX"
     printf 'HOME:   %s\n' "$HOME"
     app_version=$(sed -n '1s/^v//p' /data/data/com.mio/files/.mio-commands-version 2>/dev/null)
@@ -2872,7 +2916,7 @@ case "$COMMAND" in
         ;;
     -v|--version|version|surum|sürüm)
         app_version=$(sed -n '1s/^v//p' /data/data/com.mio/files/.mio-commands-version 2>/dev/null)
-        printf 'mio sürüm: 48 (uygulama: %s)\n' "${app_version:-bilinmiyor}"
+        printf 'mio sürüm: 49 (uygulama: %s)\n' "${app_version:-bilinmiyor}"
         exit 0
         ;;
     resolve-deps)
@@ -3490,6 +3534,134 @@ case "$COMMAND" in
     sources-durum|apt-neden)
         sources_report
         exit 0
+        ;;
+    api|mio-api)
+        sub="${1:-durum}"
+        [ $# -gt 0 ] && shift
+        case "$sub" in
+            test|dene)
+                if [ ! -e "$PREFIX/libexec/termux-api" ]; then
+                    printf 'HATA: %s/libexec/termux-api eksik.\n' "$PREFIX" >&2
+                    exit 1
+                fi
+                printf 'Mio:API test ediliyor...\n'
+                if command -v termux-toast >/dev/null 2>&1; then
+                    termux-toast "Mio:API çalışıyor!" || :
+                fi
+                if command -v termux-battery-status >/dev/null 2>&1; then
+                    termux-battery-status
+                else
+                    "$PREFIX/libexec/termux-api" BatteryStatus
+                fi
+                exit $?
+                ;;
+            *)
+                printf 'Mio:API durumu:\n'
+                printf '  mio-api ikilisi:  %s\n' "$([ -e "$PREFIX/libexec/mio/mio-api" ] && printf 'hazır (%s)' "$PREFIX/libexec/mio/mio-api" || printf 'eksik')"
+                printf '  termux-api bağı:  %s\n' "$([ -e "$PREFIX/libexec/termux-api" ] && printf 'hazır (%s)' "$PREFIX/libexec/termux-api" || printf 'eksik')"
+                printf '  termux-toast:     %s\n' "$(command -v termux-toast 2>/dev/null || printf 'eksik')"
+                printf '  termux-battery:   %s\n' "$(command -v termux-battery-status 2>/dev/null || printf 'eksik')"
+                printf '  soket hedefi:     com.mio.api://listen (uygulama içi)\n'
+                printf 'Test için: mio api test\n'
+                exit 0
+                ;;
+        esac
+        ;;
+    x11|mio-x11)
+        sub="${1:-durum}"
+        [ $# -gt 0 ] && shift
+        _x11_pkg="com.mio.x11"
+        _x11_apk_url="https://github.com/Mio-129/linux-tm/releases/download/debug-arena-93b7ac74-linux-tm/mio-x11-debug.apk"
+        case "$sub" in
+            kur|install|setup)
+                mio_refresh_api_x11_links
+                printf 'X11 paketleri kuruluyor (x11-repo, xkeyboard-config, xfce4, dbus)...\n'
+                pkg install -y x11-repo && pkg install -y xkeyboard-config xfce4 dbus-x11 xfce4-terminal || pkg install -y xkeyboard-config xfce4 dbus
+                mio_refresh_api_x11_links
+                if pm path "$_x11_pkg" >/dev/null 2>&1; then
+                    printf 'Mio:X11 uygulaması (%s) kurulu. Başlatmak için: mio x11 baslat\n' "$_x11_pkg"
+                else
+                    printf '\nNOT: Mio:X11 Android uygulaması (%s) henüz kurulu değil.\n' "$_x11_pkg"
+                    printf 'İndirmek ve kurmak için: mio x11 apk\n'
+                    printf 'Veya Mio Menü -> X11 -> Mio:X11 APK indir/kur\n'
+                fi
+                exit 0
+                ;;
+            apk|indir|download)
+                _dl_dir="/sdcard/Download"
+                [ -d "$_dl_dir" ] && [ -w "$_dl_dir" ] || _dl_dir="$HOME/Downloads"
+                mkdir -p "$_dl_dir" 2>/dev/null
+                _apk_out="$_dl_dir/mio-x11-debug.apk"
+                printf 'Mio:X11 APK indiriliyor: %s\n' "$_x11_apk_url"
+                if command -v curl >/dev/null 2>&1; then
+                    curl -fL --progress-bar -o "$_apk_out" "$_x11_apk_url"
+                elif command -v wget >/dev/null 2>&1; then
+                    wget -O "$_apk_out" "$_x11_apk_url"
+                else
+                    printf 'curl/wget yok; önce: pkg install -y curl\n' >&2
+                    exit 1
+                fi
+                _rc=$?
+                if [ "$_rc" -eq 0 ] && [ -s "$_apk_out" ]; then
+                    printf 'İndirildi: %s\n' "$_apk_out"
+                    if command -v termux-open >/dev/null 2>&1; then
+                        termux-open "$_apk_out" 2>/dev/null || :
+                    fi
+                    printf 'Dosya yöneticisinden veya açılan ekrandan mio-x11-debug.apk dosyasını kurun.\n'
+                else
+                    printf 'İndirme başarısız (kod: %s). Bağlantı: %s\n' "$_rc" "$_x11_apk_url" >&2
+                    exit 1
+                fi
+                exit 0
+                ;;
+            baslat|başlat|start)
+                mio_refresh_api_x11_links
+                if ! pm path "$_x11_pkg" >/dev/null 2>&1; then
+                    printf 'Mio:X11 uygulaması (%s) kurulu değil!\n' "$_x11_pkg" >&2
+                    printf 'Kurmak için: mio x11 apk\n' >&2
+                    exit 1
+                fi
+                if [ ! -e "$PREFIX/bin/termux-x11" ]; then
+                    printf 'termux-x11 ikilisi bulunamadı (%s/bin/termux-x11).\n' "$PREFIX" >&2
+                    exit 1
+                fi
+                pkill -f "com\.termux\.x11" >/dev/null 2>&1 || :
+                sleep 0.3 2>/dev/null || :
+                export DISPLAY=":0"
+                export XDG_RUNTIME_DIR="${TMPDIR:-$PREFIX/tmp}"
+                if [ "$#" -gt 0 ]; then
+                    termux-x11 :0 -xstartup "$*" >/dev/null 2>&1 &
+                elif command -v startxfce4 >/dev/null 2>&1; then
+                    if command -v dbus-launch >/dev/null 2>&1; then
+                        termux-x11 :0 -xstartup "dbus-launch --exit-with-session xfce4-session" >/dev/null 2>&1 &
+                    else
+                        termux-x11 :0 -xstartup "xfce4-session" >/dev/null 2>&1 &
+                    fi
+                else
+                    termux-x11 :0 >/dev/null 2>&1 &
+                fi
+                sleep 1
+                am start --user 0 -n "$_x11_pkg/com.termux.x11.MainActivity" >/dev/null 2>&1 || :
+                printf 'Mio:X11 başlatıldı (DISPLAY=:0).\n'
+                exit 0
+                ;;
+            durdur|stop)
+                pkill -f "com\.termux\.x11" >/dev/null 2>&1 || :
+                pkill -f "termux-x11" >/dev/null 2>&1 || :
+                pkill -f "xfce4-session" >/dev/null 2>&1 || :
+                printf 'Mio:X11 durduruldu.\n'
+                exit 0
+                ;;
+            *)
+                printf 'Mio:X11 durumu:\n'
+                printf '  Mio:X11 APK (%s): %s\n' "$_x11_pkg" "$(pm path "$_x11_pkg" 2>/dev/null | head -n 1 || printf 'kurulu değil (mio x11 apk)')"
+                printf '  mio-x11-loader:       %s\n' "$([ -e "$PREFIX/libexec/mio/mio-x11-loader" ] && printf 'hazır' || printf 'eksik')"
+                printf '  termux-x11 komutu:    %s\n' "$([ -e "$PREFIX/bin/termux-x11" ] && printf 'hazır (%s)' "$PREFIX/bin/termux-x11" || printf 'eksik')"
+                printf '  XFCE4:                %s\n' "$(command -v xfce4-session 2>/dev/null || printf 'kurulu değil (mio x11 kur)')"
+                printf 'Komutlar: mio x11 kur | mio x11 apk | mio x11 baslat | mio x11 durdur\n'
+                exit 0
+                ;;
+        esac
         ;;
     depo|repo|sources|duzelt|fix)
         if [ "${1:-}" = "sec" ] || [ "${1:-}" = "degistir" ] || [ "${1:-}" = "switch" ]; then

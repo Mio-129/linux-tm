@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -358,8 +359,7 @@ public final class MioMenuActivity extends Activity {
         LinearLayout toolsRow2 = newRow();
         addButton(toolsRow2, "Kod editörü", v -> showFileChooser());
         addButton(toolsRow2, "SSH başlat", v -> runCommand("pkg install -y openssh >/dev/null 2>&1; sshd"));
-        addButton(toolsRow2, "X11 kur", v -> runCommand(
-            "pkg install -y x11-repo >/dev/null 2>&1; pkg install -y termux-x11-nightly xfce4 >/dev/null 2>&1; echo X11 kuruldu"));
+        addButton(toolsRow2, "X11", v -> showX11Dialog());
         addButton(toolsRow2, "Teşhis", v -> runCommand("mio teshis"));
         addButton(toolsRow2, "Veriler", v -> showDataMigrationDialog());
         mRoot.addView(toolsRow2);
@@ -370,7 +370,8 @@ public final class MioMenuActivity extends Activity {
         LinearLayout ztRow1 = newRow();
         addButton(ztRow1, "Konteyner", v -> showContainerDialog());
         addButton(ztRow1, "QEMU", v -> showQemuDialog());
-        addButton(ztRow1, "X11 başlat", v -> runCommand("termux-x11 :0 &"));
+        addButton(ztRow1, "X11 başlat", v -> launchX11OrOfferApk());
+        addButton(ztRow1, "Mio:API", v -> showMioApiDialog());
         mRoot.addView(ztRow1);
 
         LinearLayout ztRow2 = newRow();
@@ -1806,20 +1807,184 @@ public final class MioMenuActivity extends Activity {
             .show();
     }
 
+    private static final String MIO_X11_PACKAGE = "com.mio.x11";
+    private static final String MIO_X11_RELEASE_PAGE =
+        "https://github.com/Mio-129/linux-tm/releases/tag/debug-arena-93b7ac74-linux-tm";
+
+    private boolean isPackageInstalled(@NonNull String packageName) {
+        try {
+            getPackageManager().getPackageInfo(packageName, 0);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void showX11Dialog() {
+        boolean x11AppInstalled = isPackageInstalled(MIO_X11_PACKAGE);
+        final String[] items = new String[]{
+            "X11 başlat (:0 + XFCE4)",
+            "XFCE4 + X11 paketlerini kur (mio x11 kur)",
+            "Mio:X11 APK indir ve kur (mio x11 apk)",
+            "Mio:X11 uygulamasını aç",
+            "X11 durdur",
+            "X11 durumu"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("Mio:X11")
+            .setMessage("Mio:X11 uygulaması (" + MIO_X11_PACKAGE + "): "
+                + (x11AppInstalled ? "kurulu" : "kurulu değil — önce APK kur"))
+            .setItems(items, (dialog, which) -> {
+                switch (which) {
+                    case 0:
+                        launchX11OrOfferApk();
+                        break;
+                    case 1:
+                        runCommand("mio x11 kur");
+                        break;
+                    case 2:
+                        runCommand("mio x11 apk");
+                        break;
+                    case 3:
+                        try {
+                            Intent launch = getPackageManager().getLaunchIntentForPackage(MIO_X11_PACKAGE);
+                            if (launch != null) {
+                                startActivity(launch);
+                            } else {
+                                toast("Mio:X11 kurulu değil. Önce 'Mio:X11 APK indir ve kur' seç.");
+                            }
+                        } catch (Exception e) {
+                            toast("Mio:X11 açılamadı: " + e.getMessage());
+                        }
+                        break;
+                    case 4:
+                        runCommand("mio x11 durdur");
+                        break;
+                    default:
+                        runCommand("mio x11 durum");
+                        break;
+                }
+            })
+            .setNeutralButton("Release sayfası", (dialog, which) -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(MIO_X11_RELEASE_PAGE)));
+                } catch (Exception e) {
+                    toast("Tarayıcı açılamadı.");
+                }
+            })
+            .setNegativeButton(android.R.string.cancel, null)
+            .show();
+    }
+
+    private void launchX11OrOfferApk() {
+        if (!isPackageInstalled(MIO_X11_PACKAGE)) {
+            new AlertDialog.Builder(this)
+                .setTitle("Mio:X11 uygulaması yok")
+                .setMessage("Mio:X11 (" + MIO_X11_PACKAGE + ") henüz kurulu değil.\n\n"
+                    + "Şimdi terminalde `mio x11 apk` ile indirip kurabilirsin.")
+                .setPositiveButton("APK indir / kur", (d, w) -> runCommand("mio x11 apk"))
+                .setNeutralButton("Yine de sunucuyu başlat", (d, w) -> runCommand("termux-x11 :0 &"))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+            return;
+        }
+        runCommand("mio x11 baslat");
+    }
+
+    private void showMioApiDialog() {
+        final String[] items = new String[]{
+            "Mio:API durum & test (mio api test)",
+            "Bildirim testi (termux-notification)",
+            "Toast & titreşim testi",
+            "Pil durumu (termux-battery-status)",
+            "API izinlerini ver (Kamera/Konum/SMS/Ses/Rehber)",
+            "Uygulama ayarlarını aç"
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("Mio:API (yerleşik)")
+            .setMessage("Mio:API doğrudan com.mio içindedir, ayrı Termux:API APK'sı gerekmez.")
+            .setItems(items, (dialog, which) -> {
+                switch (which) {
+                    case 0:
+                        runCommand("mio api test");
+                        break;
+                    case 1:
+                        runCommand("termux-notification -t 'Mio:API' -c 'Yerleşik Mio:API çalışıyor!'");
+                        break;
+                    case 2:
+                        runCommand("termux-toast 'Mio:API hazır!' && termux-vibrate -d 120");
+                        break;
+                    case 3:
+                        runCommand("termux-battery-status");
+                        break;
+                    case 4:
+                        requestAllApiPermissions();
+                        break;
+                    default:
+                        try {
+                            Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:" + getPackageName()));
+                            startActivity(i);
+                        } catch (Exception e) {
+                            toast("Ayarlar açılamadı.");
+                        }
+                        break;
+                }
+            })
+            .setNegativeButton(android.R.string.cancel, null)
+            .show();
+    }
+
+    private void requestAllApiPermissions() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            toast("Bu Android sürümünde çalışma zamanı izni gerekmez.");
+            return;
+        }
+        java.util.List<String> perms = new java.util.ArrayList<>();
+        String[] candidates = new String[]{
+            android.Manifest.permission.CAMERA,
+            android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION,
+            android.Manifest.permission.RECORD_AUDIO,
+            android.Manifest.permission.READ_CONTACTS,
+            android.Manifest.permission.READ_SMS,
+            android.Manifest.permission.SEND_SMS,
+            android.Manifest.permission.CALL_PHONE,
+            android.Manifest.permission.READ_CALL_LOG,
+            android.Manifest.permission.READ_PHONE_STATE
+        };
+        for (String p : candidates) {
+            if (checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                perms.add(p);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            String postNotif = "android.permission.POST_NOTIFICATIONS";
+            if (checkSelfPermission(postNotif) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                perms.add(postNotif);
+            }
+        }
+        if (perms.isEmpty()) {
+            toast("Tüm Mio:API izinleri zaten verilmiş.");
+            return;
+        }
+        requestPermissions(perms.toArray(new String[0]), 9101);
+    }
+
     private void showSmsDialog() {
         final String[] items = new String[]{
-            "SMS gönder (termux-api)",
-            "Arama geçmişi (termux-api)",
-            "termux-api kur"
+            "SMS gönder (termux-sms-send)",
+            "Arama geçmişi (termux-call-log)",
+            "Mio:API izinlerini ver"
         };
         new AlertDialog.Builder(this)
             .setTitle("SMS / Arama")
-            .setMessage("Termux:API uygulaması kurulu olmalı.")
+            .setMessage("Yerleşik Mio:API kullanılıyor (ayrı APK gerekmez).")
             .setItems(items, (dialog, which) -> {
                 switch (which) {
                     case 0: showSmsComposeDialog(); break;
                     case 1: runCommand("termux-call-log 2>/dev/null | head -20"); break;
-                    default: runCommand("pkg install -y termux-api"); break;
+                    default: requestAllApiPermissions(); break;
                 }
             })
             .setNegativeButton(android.R.string.cancel, null)

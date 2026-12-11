@@ -9,3 +9,8 @@ include $(CLEAR_VARS)
 LOCAL_MODULE := mio-elfpatch
 LOCAL_SRC_FILES := mio-elfpatch.c
 include $(BUILD_EXECUTABLE)
+
+include $(CLEAR_VARS)
+LOCAL_MODULE := mio-api
+LOCAL_SRC_FILES := mio-api.c
+include $(BUILD_EXECUTABLE)

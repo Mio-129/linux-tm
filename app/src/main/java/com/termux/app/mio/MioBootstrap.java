@@ -74,9 +74,10 @@ public final class MioBootstrap {
             return;
         }
 
-        installNativeElfPatcher(context);
+        installNativeTools(context);
         String installedVersion = readVersionFile();
         String currentVersion = getCurrentVersion(context);
+        installApiScriptsIfNeeded(context, binDir, currentVersion);
         repairUnpatchedElfsIfNeeded(currentVersion);
         boolean forceInstall = installedVersion == null || !installedVersion.equals(currentVersion) ||
             !areCommandsInstalled(binDir) || !areCommandsUpToDate(context, binDir);
@@ -1069,32 +1070,142 @@ public final class MioBootstrap {
     }
 
     /**
-     * Expose the NDK-compiled native ELF patcher (`libmio-elfpatch.so`) as `$PREFIX/libexec/mio/mio-elfpatch`
-     * so `mio_patch_elf()` can patch binaries byte-for-byte in C without relying on shell `sed`/`grep`/`dd`.
+     * Expose the NDK-compiled native helpers (`libmio-elfpatch.so`, `libmio-api.so`, and
+     * `libmio-x11.so` when packaged) under `$PREFIX/libexec/mio/`, `$PREFIX/libexec/termux-api`,
+     * and `$PREFIX/bin/termux-x11*`.
      */
-    private static void installNativeElfPatcher(@NonNull Context context) {
+    private static void installNativeTools(@NonNull Context context) {
         try {
             String nativeDir = context.getApplicationInfo().nativeLibraryDir;
             if (nativeDir == null || nativeDir.isEmpty()) return;
-            File nativeBin = new File(nativeDir, "libmio-elfpatch.so");
-            if (!nativeBin.isFile()) return;
 
-            File libexecDir = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "libexec/mio");
-            if (!libexecDir.isDirectory() && !libexecDir.mkdirs()) return;
+            File libexecDir = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "libexec");
+            File mioLibexecDir = new File(libexecDir, "mio");
+            if (!mioLibexecDir.isDirectory() && !mioLibexecDir.mkdirs()) return;
 
-            String quotedBin = "'" + nativeBin.getAbsolutePath().replace("'", "'\\''") + "'";
-            String script = "#!" + TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/sh\n"
-                + "exec " + quotedBin + " \"$@\"\n";
-            File wrapper = new File(libexecDir, "mio-elfpatch");
-            if (writeBytes(wrapper, script.getBytes("UTF-8"))) {
-                try {
-                    android.system.Os.chmod(wrapper.getAbsolutePath(), 0755);
-                } catch (Throwable ignored) {
-                    wrapper.setExecutable(true, false);
+            File elfPatchBin = new File(nativeDir, "libmio-elfpatch.so");
+            if (elfPatchBin.isFile()) {
+                installExecWrapperOrSymlink(elfPatchBin, new File(mioLibexecDir, "mio-elfpatch"), false);
+            }
+
+            File apiBin = new File(nativeDir, "libmio-api.so");
+            if (apiBin.isFile()) {
+                installExecWrapperOrSymlink(apiBin, new File(mioLibexecDir, "mio-api"), true);
+                installExecWrapperOrSymlink(apiBin, new File(libexecDir, "termux-api"), true);
+                installExecWrapperOrSymlink(apiBin, new File(libexecDir, "termux-api-broadcast"), true);
+            }
+
+            File x11Bin = new File(nativeDir, "libmio-x11.so");
+            if (x11Bin.isFile()) {
+                installExecWrapperOrSymlink(x11Bin, new File(mioLibexecDir, "mio-x11-loader"), true);
+                File binDir = TermuxConstants.TERMUX_BIN_PREFIX_DIR;
+                if (binDir.isDirectory()) {
+                    installExecWrapperOrSymlink(x11Bin, new File(binDir, "termux-x11"), true);
+                    installExecWrapperOrSymlink(x11Bin, new File(binDir, "termux-x11-preference"), true);
                 }
             }
         } catch (Exception e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to install native mio-elfpatch wrapper", e);
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to install native mio tools", e);
+        }
+    }
+
+    private static void installExecWrapperOrSymlink(@NonNull File nativeBin, @NonNull File target, boolean useSymlink) {
+        try {
+            if (useSymlink) {
+                String existing = readSymlink(target);
+                if (nativeBin.getAbsolutePath().equals(existing)) return;
+                if (target.exists() || existing != null) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.delete();
+                }
+                try {
+                    android.system.Os.symlink(nativeBin.getAbsolutePath(), target.getAbsolutePath());
+                    return;
+                } catch (Throwable ignored) {
+                    // Fall through to exec wrapper if symlink fails
+                }
+            }
+            String quotedBin = "'" + nativeBin.getAbsolutePath().replace("'", "'\\''") + "'";
+            File bashBin = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "bash");
+            String shellPath = bashBin.isFile() ? bashBin.getAbsolutePath() : (TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/sh");
+            String execCmd = bashBin.isFile()
+                ? ("exec -a '" + target.getName().replace("'", "'\\''") + "' " + quotedBin + " \"$@\"\n")
+                : ("exec " + quotedBin + " \"$@\"\n");
+            String script = "#!" + shellPath + "\n" + execCmd;
+            if (writeBytes(target, script.getBytes("UTF-8"))) {
+                try {
+                    android.system.Os.chmod(target.getAbsolutePath(), 0755);
+                } catch (Throwable ignored) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.setExecutable(true, false);
+                }
+            }
+        } catch (Exception e) {
+            Logger.logWarn(LOG_TAG, "Failed to install helper \"" + target.getAbsolutePath() + "\": " + e.getMessage());
+        }
+    }
+
+    /**
+     * Install the bundled `termux-*` API wrapper scripts and `termux-callback` when missing or
+     * when the app has been updated, so Mio:API works out of the box without installing a second APK.
+     */
+    private static void installApiScriptsIfNeeded(@NonNull Context context, @NonNull File binDir, @NonNull String currentVersion) {
+        File marker = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "libexec/mio/.api-scripts-version");
+        File sample = new File(binDir, "termux-toast");
+        File cbTarget = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "libexec/termux-callback");
+        String existingMarker = marker.isFile() ? readText(marker) : null;
+        if (existingMarker != null && existingMarker.trim().equals(currentVersion)
+            && sample.isFile() && cbTarget.isFile()) {
+            return;
+        }
+
+        try {
+            // Install termux-callback
+            File libexecDir = cbTarget.getParentFile();
+            if (libexecDir != null && (libexecDir.isDirectory() || libexecDir.mkdirs())) {
+                copyAssetExecutable(context, ASSET_DIR + "/termux-callback", cbTarget);
+            }
+
+            String[] scripts = context.getAssets().list(ASSET_DIR + "/api-scripts");
+            if (scripts != null) {
+                for (String name : scripts) {
+                    File dst = new File(binDir, name);
+                    // Preserve any user-customized or apt-installed script except termux-api-start/stop
+                    // which must point to com.mio/.api.KeepAliveService instead of com.termux.api.
+                    boolean mustReplace = !dst.isFile() || "termux-api-start".equals(name) || "termux-api-stop".equals(name);
+                    if (!mustReplace) {
+                        String cur = readText(dst);
+                        if (cur != null && cur.contains("/data/data/com.termux/")) mustReplace = true;
+                    }
+                    if (mustReplace) {
+                        copyAssetExecutable(context, ASSET_DIR + "/api-scripts/" + name, dst);
+                    }
+                }
+            }
+            if (marker.getParentFile() != null && (marker.getParentFile().isDirectory() || marker.getParentFile().mkdirs())) {
+                writeText(marker, currentVersion + "\n");
+            }
+        } catch (Exception e) {
+            Logger.logWarn(LOG_TAG, "Failed to install Mio:API scripts: " + e.getMessage());
+        }
+    }
+
+    private static void copyAssetExecutable(@NonNull Context context, @NonNull String assetPath, @NonNull File dst) {
+        try (InputStream in = context.getAssets().open(assetPath);
+             FileOutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            try {
+                android.system.Os.chmod(dst.getAbsolutePath(), 0755);
+            } catch (Throwable ignored) {
+                //noinspection ResultOfMethodCallIgnored
+                dst.setExecutable(true, false);
+            }
+        } catch (Exception e) {
+            Logger.logWarn(LOG_TAG, "Failed to copy asset \"" + assetPath + "\": " + e.getMessage());
         }
     }
 }

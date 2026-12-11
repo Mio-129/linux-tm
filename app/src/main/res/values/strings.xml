@@ -266,4 +266,8 @@
     <!-- Donate Preference -->
     <string name="donate_preference_title">Donate</string>
 
+    <!-- Mio:API strings -->
+    <string name="share_file_chooser_title">Share file</string>
+    <string name="keep_alive_service">Keep Mio:API running in the background</string>
+
 </resources>
