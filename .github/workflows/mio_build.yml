@@ -94,12 +94,19 @@ jobs:
           mkdir -p /tmp/x11-out/x11-loaders
           cp /tmp/x11-src/lorie-app/build/outputs/apk/default/debug/termux-x11-default-debug.apk /tmp/x11-out/mio-x11-debug.apk
           cp /tmp/x11-src/shell-loader/build/outputs/companion/termux-x11-*-all.deb /tmp/x11-out/mio-x11-nightly-all.deb
-          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
-            if [ -f "/tmp/x11-src/shell-loader/build/loader/${abi}/loader" ]; then
+          copy_loader() {
+            local hosttype="$1" abi="$2"
+            local src="/tmp/x11-src/shell-loader/build/loader/${hosttype}/loader"
+            if [ -f "$src" ]; then
               mkdir -p "/tmp/x11-out/x11-loaders/${abi}"
-              cp "/tmp/x11-src/shell-loader/build/loader/${abi}/loader" "/tmp/x11-out/x11-loaders/${abi}/libmio-x11.so"
+              cp "$src" "/tmp/x11-out/x11-loaders/${abi}/libmio-x11.so"
             fi
-          done
+          }
+          copy_loader aarch64 arm64-v8a
+          copy_loader arm armeabi-v7a
+          copy_loader i686 x86
+          copy_loader x86_64 x86_64
+          test -f /tmp/x11-out/x11-loaders/arm64-v8a/libmio-x11.so
           ls -la /tmp/x11-out /tmp/x11-out/x11-loaders/*
 
       - name: Upload Mio:X11 artifacts
