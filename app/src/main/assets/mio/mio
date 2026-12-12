@@ -1,5 +1,5 @@
 #!/data/data/com.mio/files/usr/bin/sh
-# mio sürüm: 53
+# mio sürüm: 54
 #
 # mio - Termux'un bu çatalının (fork) menüsünü ve ayarlarını terminalden yönetir.
 #
@@ -2129,6 +2129,26 @@ MIO_EOF
     return 0
 }
 
+mio_pm_path() {
+    _pkg="$1"
+    _out=$(env -u LD_PRELOAD -u LD_LIBRARY_PATH PATH="/system/bin:/system/xbin" /system/bin/pm path "$_pkg" 2>/dev/null)
+    case "$_out" in
+        package:*) printf '%s\n' "$_out"; return 0 ;;
+    esac
+    _out=$(env -u LD_PRELOAD -u LD_LIBRARY_PATH PATH="/system/bin:/system/xbin" /system/bin/cmd package path "$_pkg" 2>/dev/null)
+    case "$_out" in
+        package:*) printf '%s\n' "$_out"; return 0 ;;
+    esac
+    if [ "$_pkg" = "com.mio.x11" ] && [ -e "$HOME/.cache/termux-x11.apk" ]; then
+        _apk_real=$(readlink -f "$HOME/.cache/termux-x11.apk" 2>/dev/null || printf '%s' "$HOME/.cache/termux-x11.apk")
+        if [ -e "$_apk_real" ]; then
+            printf 'package:%s\n' "$_apk_real"
+            return 0
+        fi
+    fi
+    return 1
+}
+
 mio_refresh_api_x11_links() {
     _mio_libexec="$PREFIX/libexec/mio"
     _mio_api_bin="$_mio_libexec/mio-api"
@@ -2152,6 +2172,29 @@ mio_refresh_api_x11_links() {
         done
     fi
 
+    if [ -d "$PREFIX/etc/profile.d" ] || mkdir -p "$PREFIX/etc/profile.d" 2>/dev/null; then
+        cat > "$PREFIX/etc/profile.d/mio-x11.sh" <<MIO_X11_PROF
+# mio: X11 varsayilan DISPLAY
+export DISPLAY="\${DISPLAY:-:0}"
+export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-\${TMPDIR:-$PREFIX/tmp}}"
+MIO_X11_PROF
+        chmod 644 "$PREFIX/etc/profile.d/mio-x11.sh" 2>/dev/null || :
+    fi
+
+    if [ -f "$PREFIX/bin/startxfce4" ] && ! grep -q "MIO_STARTXFCE4_WRAPPER" "$PREFIX/bin/startxfce4" 2>/dev/null; then
+        cp "$PREFIX/bin/startxfce4" "$PREFIX/bin/startxfce4.mio-real" 2>/dev/null && chmod 755 "$PREFIX/bin/startxfce4.mio-real" 2>/dev/null
+        if [ -x "$PREFIX/bin/startxfce4.mio-real" ]; then
+            cat > "$PREFIX/bin/startxfce4" <<MIO_XFCE_EOF
+#!$PREFIX/bin/sh
+# MIO_STARTXFCE4_WRAPPER
+export DISPLAY="\${DISPLAY:-:0}"
+export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-\${TMPDIR:-$PREFIX/tmp}}"
+exec "$PREFIX/bin/startxfce4.mio-real" "\$@"
+MIO_XFCE_EOF
+            chmod 755 "$PREFIX/bin/startxfce4" 2>/dev/null || :
+        fi
+    fi
+
     if [ -e "$_mio_x11_bin" ]; then
         mkdir -p "$PREFIX/bin" 2>/dev/null
         _x11_target=$(readlink "$_mio_x11_bin" 2>/dev/null || printf '%s' "$_mio_x11_bin")
@@ -2170,6 +2213,7 @@ prefix="$PREFIX"
 loader="$_x11_target"
 [ -e "\$prefix/libexec/mio/mio-x11-loader" ] && loader="\$prefix/libexec/mio/mio-x11-loader"
 export TMPDIR="\${TMPDIR:-\$prefix/tmp}"
+export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-\$TMPDIR}"
 mkdir -p "\$TMPDIR" 2>/dev/null || :
 if [ -z "\${XKB_CONFIG_ROOT:-}" ]; then
     for _xkb in "\$prefix/share/xkeyboard-config-2" "\$prefix/share/X11/xkb" "/usr/share/xkeyboard-config-2" "/usr/share/X11/xkb"; do
@@ -2185,14 +2229,34 @@ if [ -z "\${XKB_CONFIG_ROOT:-}" ] && [ -x "\$prefix/bin/apt-get" ]; then
     done
 fi
 _bg=0
+_help=0
 _args=()
 for _a in "\$@"; do
-    if [ "\$_a" = "%" ]; then _bg=1; continue; fi
+    case "\$_a" in
+        %) _bg=1; continue ;;
+        -h|--help|-help|-version) _help=1 ;;
+    esac
     _args+=("\$_a")
 done
+if [ "$_argv0" = "termux-x11" ] && [ "\$_help" -eq 0 ]; then
+    for _xp_pid in \$(pgrep -f "termux-x11|CmdEntryPoint|libmio-x11" 2>/dev/null); do
+        [ "\$_xp_pid" = "\$\$" ] && continue
+        _xp_exe=\$(readlink "/proc/\$_xp_pid/exe" 2>/dev/null || :)
+        case "\$_xp_exe" in
+            *libmio-x11.so*|*mio-x11-loader*)
+                kill "\$_xp_pid" 2>/dev/null || :
+                ;;
+            *app_process*)
+                grep -qa "CmdEntryPoint" "/proc/\$_xp_pid/cmdline" 2>/dev/null && kill "\$_xp_pid" 2>/dev/null || :
+                ;;
+        esac
+    done
+    rm -f "\$TMPDIR/.X0-lock" "\$TMPDIR/.X11-unix/X0" 2>/dev/null || :
+    sleep 0.2 2>/dev/null || :
+fi
 if [ "\$_bg" -eq 1 ]; then
     (exec -a $_argv0 "\$loader" "\${_args[@]}") >/dev/null 2>&1 &
-    echo "Mio:X11 arka planda başlatıldı (DISPLAY=\${DISPLAY:-:0})."
+    echo "Mio:X11 arka planda başlatıldı (DISPLAY=\${DISPLAY:-:0}). Masaüstü için: DISPLAY=:0 startxfce4  (veya: mio x11 baslat)"
     exit 0
 fi
 exec -a $_argv0 "\$loader" "\${_args[@]}"
@@ -2201,6 +2265,7 @@ MIO_X11_EOF
                 cat > "$_xp" <<MIO_X11_SH_EOF
 #!$_sh_x11
 export TMPDIR="\${TMPDIR:-$PREFIX/tmp}"
+export XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-\$TMPDIR}"
 if [ -z "\${XKB_CONFIG_ROOT:-}" ]; then
     for _xkb in "$PREFIX/share/xkeyboard-config-2" "$PREFIX/share/X11/xkb"; do
         [ -d "\$_xkb" ] && { export XKB_CONFIG_ROOT="\$_xkb"; break; }
@@ -3500,7 +3565,7 @@ mio_sysinfo_cmd() {
     _api_st="kapalı"
     [ -e "$PREFIX/libexec/mio/mio-api" ] && _api_st="hazır (yerleşik)"
     _x11_st="kurulu değil"
-    pm path com.mio.x11 >/dev/null 2>&1 && _x11_st="hazır (com.mio.x11)"
+    mio_pm_path com.mio.x11 >/dev/null 2>&1 && _x11_st="hazır (com.mio.x11)"
 
     printf '%s╔══════════════════════════════════════════════╗%s\n' "$_C_CYAN" "$_C_RESET"
     printf '%s║%s  %sMio Terminal%s  v%s (mio #%s)            %s║%s\n' "$_C_CYAN" "$_C_RESET" "$_C_GREEN" "$_C_RESET" "${_app_v:-0.179}" "${_mio_v:-51}" "$_C_CYAN" "$_C_RESET"
@@ -4232,7 +4297,7 @@ case "$COMMAND" in
                 printf 'X11 paketleri kuruluyor (x11-repo, xkeyboard-config, xfce4, dbus)...\n'
                 pkg install -y x11-repo && pkg install -y xkeyboard-config xfce4 dbus-x11 xfce4-terminal || pkg install -y xkeyboard-config xfce4 dbus
                 mio_refresh_api_x11_links
-                if pm path "$_x11_pkg" >/dev/null 2>&1; then
+                if mio_pm_path "$_x11_pkg" >/dev/null 2>&1; then
                     printf 'Mio:X11 uygulaması (%s) kurulu. Başlatmak için: mio x11 baslat\n' "$_x11_pkg"
                 else
                     printf '\nNOT: Mio:X11 Android uygulaması (%s) henüz kurulu değil.\n' "$_x11_pkg"
@@ -4270,16 +4335,19 @@ case "$COMMAND" in
                 ;;
             baslat|başlat|start)
                 mio_refresh_api_x11_links
-                if ! pm path "$_x11_pkg" >/dev/null 2>&1; then
-                    printf 'Mio:X11 uygulaması (%s) kurulu değil!\n' "$_x11_pkg" >&2
-                    printf 'Kurmak için: mio x11 apk\n' >&2
-                    exit 1
-                fi
                 if [ ! -e "$PREFIX/bin/termux-x11" ]; then
                     printf 'termux-x11 ikilisi bulunamadı (%s/bin/termux-x11).\n' "$PREFIX" >&2
                     exit 1
                 fi
+                if ! mio_pm_path "$_x11_pkg" >/dev/null 2>&1; then
+                    if ! env -u LD_PRELOAD -u LD_LIBRARY_PATH PATH="/system/bin:/system/xbin" /system/bin/am start --user 0 -n "$_x11_pkg/com.termux.x11.MainActivity" >/dev/null 2>&1; then
+                        printf 'Mio:X11 uygulaması (%s) kurulu değil!\n' "$_x11_pkg" >&2
+                        printf 'Kurmak için: mio x11 apk\n' >&2
+                        exit 1
+                    fi
+                fi
                 pkill -f "com\.termux\.x11" >/dev/null 2>&1 || :
+                rm -f "${TMPDIR:-$PREFIX/tmp}/.X0-lock" "${TMPDIR:-$PREFIX/tmp}/.X11-unix/X0" 2>/dev/null || :
                 sleep 0.3 2>/dev/null || :
                 export DISPLAY=":0"
                 export XDG_RUNTIME_DIR="${TMPDIR:-$PREFIX/tmp}"
@@ -4295,7 +4363,7 @@ case "$COMMAND" in
                     termux-x11 :0 >/dev/null 2>&1 &
                 fi
                 sleep 1
-                am start --user 0 -n "$_x11_pkg/com.termux.x11.MainActivity" >/dev/null 2>&1 || :
+                env -u LD_PRELOAD -u LD_LIBRARY_PATH PATH="/system/bin:/system/xbin" /system/bin/am start --user 0 -n "$_x11_pkg/com.termux.x11.MainActivity" >/dev/null 2>&1 || :
                 printf 'Mio:X11 başlatıldı (DISPLAY=:0).\n'
                 exit 0
                 ;;
@@ -4303,6 +4371,7 @@ case "$COMMAND" in
                 pkill -f "com\.termux\.x11" >/dev/null 2>&1 || :
                 pkill -f "termux-x11" >/dev/null 2>&1 || :
                 pkill -f "xfce4-session" >/dev/null 2>&1 || :
+                rm -f "${TMPDIR:-$PREFIX/tmp}/.X0-lock" "${TMPDIR:-$PREFIX/tmp}/.X11-unix/X0" 2>/dev/null || :
                 printf 'Mio:X11 durduruldu.\n'
                 exit 0
                 ;;
@@ -4312,7 +4381,7 @@ case "$COMMAND" in
                     [ -d "$_xkb" ] && { _xkb_st="hazır ($_xkb)"; break; }
                 done
                 printf 'Mio:X11 durumu:\n'
-                printf '  Mio:X11 APK (%s): %s\n' "$_x11_pkg" "$(pm path "$_x11_pkg" 2>/dev/null | head -n 1 || printf 'kurulu değil (mio x11 apk)')"
+                printf '  Mio:X11 APK (%s): %s\n' "$_x11_pkg" "$(mio_pm_path "$_x11_pkg" 2>/dev/null | head -n 1 || printf 'kurulu değil (mio x11 apk)')"
                 printf '  mio-x11-loader:       %s\n' "$([ -e "$PREFIX/libexec/mio/mio-x11-loader" ] && printf 'hazır' || printf 'eksik')"
                 printf '  termux-x11 / mio-x11: %s\n' "$([ -e "$PREFIX/bin/termux-x11" ] && printf 'hazır (%s/bin/{termux-x11,mio-x11})' "$PREFIX" || printf 'eksik')"
                 printf '  XKB verisi:           %s\n' "$_xkb_st"

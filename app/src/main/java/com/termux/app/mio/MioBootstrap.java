@@ -1186,6 +1186,18 @@ public final class MioBootstrap {
                 installExecWrapperOrSymlink(apiBin, new File(libexecDir, "termux-api-broadcast"), true);
             }
 
+            File profileDir = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "etc/profile.d");
+            if (profileDir.isDirectory() || profileDir.mkdirs()) {
+                File x11Profile = new File(profileDir, "mio-x11.sh");
+                String prof = "# mio: X11 varsayilan DISPLAY\n"
+                    + "export DISPLAY=\"${DISPLAY:-:0}\"\n"
+                    + "export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-${TMPDIR:-" + TermuxConstants.TERMUX_PREFIX_DIR_PATH + "/tmp}}\"\n";
+                String oldProf = x11Profile.isFile() ? readText(x11Profile) : null;
+                if (!prof.equals(oldProf)) {
+                    writeBytes(x11Profile, prof.getBytes("UTF-8"));
+                }
+            }
+
             File x11Bin = new File(nativeDir, "libmio-x11.so");
             if (x11Bin.isFile()) {
                 installExecWrapperOrSymlink(x11Bin, new File(mioLibexecDir, "mio-x11-loader"), true);
@@ -1215,6 +1227,7 @@ public final class MioBootstrap {
                     + "loader=\"" + loaderPath + "\"\n"
                     + "[ -e \"$prefix/libexec/mio/mio-x11-loader\" ] && loader=\"$prefix/libexec/mio/mio-x11-loader\"\n"
                     + "export TMPDIR=\"${TMPDIR:-$prefix/tmp}\"\n"
+                    + "export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-$TMPDIR}\"\n"
                     + "mkdir -p \"$TMPDIR\" 2>/dev/null || :\n"
                     + "if [ -z \"${XKB_CONFIG_ROOT:-}\" ]; then\n"
                     + "    for _xkb in \"$prefix/share/xkeyboard-config-2\" \"$prefix/share/X11/xkb\" \"/usr/share/xkeyboard-config-2\" \"/usr/share/X11/xkb\"; do\n"
@@ -1230,14 +1243,30 @@ public final class MioBootstrap {
                     + "    done\n"
                     + "fi\n"
                     + "_bg=0\n"
+                    + "_help=0\n"
                     + "_args=()\n"
                     + "for _a in \"$@\"; do\n"
-                    + "    if [ \"$_a\" = \"%\" ]; then _bg=1; continue; fi\n"
+                    + "    case \"$_a\" in\n"
+                    + "        %) _bg=1; continue ;;\n"
+                    + "        -h|--help|-help|-version) _help=1 ;;\n"
+                    + "    esac\n"
                     + "    _args+=(\"$_a\")\n"
                     + "done\n"
+                    + "if [ \"" + argv0Name + "\" = \"termux-x11\" ] && [ \"$_help\" -eq 0 ]; then\n"
+                    + "    for _xp_pid in $(pgrep -f \"termux-x11|CmdEntryPoint|libmio-x11\" 2>/dev/null); do\n"
+                    + "        [ \"$_xp_pid\" = \"$$\" ] && continue\n"
+                    + "        _xp_exe=$(readlink \"/proc/$_xp_pid/exe\" 2>/dev/null || :)\n"
+                    + "        case \"$_xp_exe\" in\n"
+                    + "            *libmio-x11.so*|*mio-x11-loader*) kill \"$_xp_pid\" 2>/dev/null || : ;;\n"
+                    + "            *app_process*) grep -qa \"CmdEntryPoint\" \"/proc/$_xp_pid/cmdline\" 2>/dev/null && kill \"$_xp_pid\" 2>/dev/null || : ;;\n"
+                    + "        esac\n"
+                    + "    done\n"
+                    + "    rm -f \"$TMPDIR/.X0-lock\" \"$TMPDIR/.X11-unix/X0\" 2>/dev/null || :\n"
+                    + "    sleep 0.2 2>/dev/null || :\n"
+                    + "fi\n"
                     + "if [ \"$_bg\" -eq 1 ]; then\n"
                     + "    (exec -a " + argv0Name + " \"$loader\" \"${_args[@]}\") >/dev/null 2>&1 &\n"
-                    + "    echo \"Mio:X11 arka planda başlatıldı (DISPLAY=${DISPLAY:-:0}).\"\n"
+                    + "    echo \"Mio:X11 arka planda başlatıldı (DISPLAY=${DISPLAY:-:0}). Masaüstü için: DISPLAY=:0 startxfce4  (veya: mio x11 baslat)\"\n"
                     + "    exit 0\n"
                     + "fi\n"
                     + "exec -a " + argv0Name + " \"$loader\" \"${_args[@]}\"\n";
