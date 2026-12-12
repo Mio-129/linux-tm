@@ -157,19 +157,21 @@ public final class MioBootstrap {
         if (sBaseToolsAttempted) return;
         sBaseToolsAttempted = true;
 
-        File marker = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "var/lib/dpkg/.mio-base-tools-v3-done");
+        File marker = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "var/lib/dpkg/.mio-base-tools-v4-done");
         File curl = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "curl");
         File wget = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "wget");
         File ssh = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "ssh");
         File ffmpeg = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "ffmpeg");
-        if (marker.isFile() && curl.isFile() && wget.isFile() && ssh.isFile() && ffmpeg.isFile()) return;
+        boolean hasXkb = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "share/X11/xkb").isDirectory()
+            || new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "share/xkeyboard-config-2").isDirectory();
+        if (marker.isFile() && curl.isFile() && wget.isFile() && ssh.isFile() && ffmpeg.isFile() && hasXkb) return;
 
         File sh = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "sh");
         if (!sh.isFile()) return;
 
         Process process = null;
         try {
-            String phase1 = "curl wget libc++ ncurses ncurses-utils openssl openssh git nano";
+            String phase1 = "curl wget libc++ ncurses ncurses-utils openssl openssh git nano xkeyboard-config";
             String phase2 = "dbus libarchive libffi libsqlite libxml2 pcre2 readline zlib zstd "
                 + "pulseaudio alsa-lib ffmpeg gdk-pixbuf librsvg pango libjpeg-turbo libpng "
                 + "libwebp libtiff giflib libssh littlecms luajit mesa-vulkan-icd-swrast vulkan-loader-generic";
@@ -196,11 +198,13 @@ public final class MioBootstrap {
             builder.environment().remove("LD_PRELOAD");
             process = builder.start();
             boolean finished = process.waitFor(300, java.util.concurrent.TimeUnit.SECONDS);
+            boolean hasXkbDone = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "share/X11/xkb").isDirectory()
+                || new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "share/xkeyboard-config-2").isDirectory();
             if (!finished) {
                 process.destroy();
-            } else if (curl.isFile() && wget.isFile() && ssh.isFile() && ffmpeg.isFile()
+            } else if (curl.isFile() && wget.isFile() && ssh.isFile() && ffmpeg.isFile() && hasXkbDone
                     && marker.getParentFile() != null && marker.getParentFile().isDirectory()) {
-                writeBytes(marker, new byte[]{'3', '\n'});
+                writeBytes(marker, new byte[]{'4', '\n'});
             }
         } catch (Exception e) {
             Logger.logWarn(LOG_TAG, "Failed to install base tools and libs: " + e.getMessage());
@@ -1187,12 +1191,82 @@ public final class MioBootstrap {
                 installExecWrapperOrSymlink(x11Bin, new File(mioLibexecDir, "mio-x11-loader"), true);
                 File binDir = TermuxConstants.TERMUX_BIN_PREFIX_DIR;
                 if (binDir.isDirectory()) {
-                    installExecWrapperOrSymlink(x11Bin, new File(binDir, "termux-x11"), true);
-                    installExecWrapperOrSymlink(x11Bin, new File(binDir, "termux-x11-preference"), true);
+                    installX11Wrapper(x11Bin, new File(binDir, "termux-x11"), "termux-x11");
+                    installX11Wrapper(x11Bin, new File(binDir, "mio-x11"), "termux-x11");
+                    installX11Wrapper(x11Bin, new File(binDir, "termux-x11-preference"), "termux-x11-preference");
                 }
             }
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to install native mio tools", e);
+        }
+    }
+
+    private static void installX11Wrapper(@NonNull File nativeBin, @NonNull File target, @NonNull String argv0Name) {
+        try {
+            File bashBin = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "bash");
+            String shellPath = bashBin.isFile() ? bashBin.getAbsolutePath() : (TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH + "/sh");
+            String prefix = TermuxConstants.TERMUX_PREFIX_DIR_PATH;
+            String loaderPath = nativeBin.getAbsolutePath();
+            String script;
+            if (bashBin.isFile()) {
+                script = "#!" + shellPath + "\n"
+                    + "# mio x11 wrapper (termux-x11 & / mio-x11 & / mio-x11 %)\n"
+                    + "prefix=\"" + prefix + "\"\n"
+                    + "loader=\"" + loaderPath + "\"\n"
+                    + "[ -e \"$prefix/libexec/mio/mio-x11-loader\" ] && loader=\"$prefix/libexec/mio/mio-x11-loader\"\n"
+                    + "export TMPDIR=\"${TMPDIR:-$prefix/tmp}\"\n"
+                    + "mkdir -p \"$TMPDIR\" 2>/dev/null || :\n"
+                    + "if [ -z \"${XKB_CONFIG_ROOT:-}\" ]; then\n"
+                    + "    for _xkb in \"$prefix/share/xkeyboard-config-2\" \"$prefix/share/X11/xkb\" \"/usr/share/xkeyboard-config-2\" \"/usr/share/X11/xkb\"; do\n"
+                    + "        if [ -d \"$_xkb\" ]; then export XKB_CONFIG_ROOT=\"$_xkb\"; break; fi\n"
+                    + "    done\n"
+                    + "fi\n"
+                    + "if [ -z \"${XKB_CONFIG_ROOT:-}\" ] && [ -x \"$prefix/bin/apt-get\" ]; then\n"
+                    + "    echo \"mio-x11: XKB verisi kuruluyor (xkeyboard-config)...\" >&2\n"
+                    + "    (ls \"$prefix/var/lib/apt/lists/\"*Packages* >/dev/null 2>&1 || \"$prefix/bin/apt-get\" update -qq </dev/null >/dev/null 2>&1) || :\n"
+                    + "    \"$prefix/bin/apt-get\" install -y -qq -o DPkg::Lock::Timeout=60 xkeyboard-config </dev/null >&2 || :\n"
+                    + "    for _xkb in \"$prefix/share/xkeyboard-config-2\" \"$prefix/share/X11/xkb\"; do\n"
+                    + "        if [ -d \"$_xkb\" ]; then export XKB_CONFIG_ROOT=\"$_xkb\"; break; fi\n"
+                    + "    done\n"
+                    + "fi\n"
+                    + "_bg=0\n"
+                    + "_args=()\n"
+                    + "for _a in \"$@\"; do\n"
+                    + "    if [ \"$_a\" = \"%\" ]; then _bg=1; continue; fi\n"
+                    + "    _args+=(\"$_a\")\n"
+                    + "done\n"
+                    + "if [ \"$_bg\" -eq 1 ]; then\n"
+                    + "    (exec -a " + argv0Name + " \"$loader\" \"${_args[@]}\") >/dev/null 2>&1 &\n"
+                    + "    echo \"Mio:X11 arka planda başlatıldı (DISPLAY=${DISPLAY:-:0}).\"\n"
+                    + "    exit 0\n"
+                    + "fi\n"
+                    + "exec -a " + argv0Name + " \"$loader\" \"${_args[@]}\"\n";
+            } else {
+                script = "#!" + shellPath + "\n"
+                    + "export TMPDIR=\"${TMPDIR:-" + prefix + "/tmp}\"\n"
+                    + "if [ -z \"${XKB_CONFIG_ROOT:-}\" ]; then\n"
+                    + "    for _xkb in \"" + prefix + "/share/xkeyboard-config-2\" \"" + prefix + "/share/X11/xkb\"; do\n"
+                    + "        [ -d \"$_xkb\" ] && { export XKB_CONFIG_ROOT=\"$_xkb\"; break; }\n"
+                    + "    done\n"
+                    + "fi\n"
+                    + "exec \"" + loaderPath + "\" \"$@\"\n";
+            }
+            String existing = readSymlink(target) != null ? null : (target.isFile() ? readText(target) : null);
+            if (script.equals(existing)) return;
+            if (target.exists() || readSymlink(target) != null) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
+            if (writeBytes(target, script.getBytes("UTF-8"))) {
+                try {
+                    android.system.Os.chmod(target.getAbsolutePath(), 0755);
+                } catch (Throwable ignored) {
+                    //noinspection ResultOfMethodCallIgnored
+                    target.setExecutable(true, false);
+                }
+            }
+        } catch (Exception e) {
+            Logger.logWarn(LOG_TAG, "Failed to install X11 wrapper \"" + target.getAbsolutePath() + "\": " + e.getMessage());
         }
     }
 
