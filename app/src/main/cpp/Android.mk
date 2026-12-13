@@ -14,3 +14,8 @@ include $(CLEAR_VARS)
 LOCAL_MODULE := mio-api
 LOCAL_SRC_FILES := mio-api.c
 include $(BUILD_EXECUTABLE)
+
+include $(CLEAR_VARS)
+LOCAL_MODULE := mio-am
+LOCAL_SRC_FILES := mio-am.c
+include $(BUILD_EXECUTABLE)

@@ -1186,6 +1186,19 @@ public final class MioBootstrap {
                 installExecWrapperOrSymlink(apiBin, new File(libexecDir, "termux-api-broadcast"), true);
             }
 
+            File amBin = new File(nativeDir, "libmio-am.so");
+            if (amBin.isFile()) {
+                installExecWrapperOrSymlink(amBin, new File(mioLibexecDir, "mio-am"), true);
+                File binDir = TermuxConstants.TERMUX_BIN_PREFIX_DIR;
+                if (binDir.isDirectory()) {
+                    installExecWrapperOrSymlink(amBin, new File(binDir, "am"), true);
+                    installExecWrapperOrSymlink(amBin, new File(binDir, "termux-am"), true);
+                    installExecWrapperOrSymlink(amBin, new File(binDir, "termux-am-socket"), true);
+                }
+            }
+
+            patchLegacyTermuxScripts();
+
             File profileDir = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "etc/profile.d");
             if (profileDir.isDirectory() || profileDir.mkdirs()) {
                 File x11Profile = new File(profileDir, "mio-x11.sh");
@@ -1210,6 +1223,45 @@ public final class MioBootstrap {
             }
         } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to install native mio tools", e);
+        }
+    }
+
+    private static void patchLegacyTermuxScripts() {
+        File binDir = TermuxConstants.TERMUX_BIN_PREFIX_DIR;
+        if (!binDir.isDirectory()) return;
+        String pkg = currentPackage();
+        String legacyPkg = legacyPackage();
+        if (pkg.equals(legacyPkg)) return;
+        String[] names = {
+            "termux-setup-storage", "termux-reload-settings",
+            "termux-wake-lock", "termux-wake-unlock",
+            "termux-open", "termux-open-url", "xdg-open"
+        };
+        for (String name : names) {
+            File f = new File(binDir, name);
+            if (!f.isFile() || readSymlink(f) != null) continue;
+            try {
+                String content = readText(f);
+                if (content == null || !content.contains(legacyPkg)) continue;
+                String patched = content
+                    .replace(legacyPkg + "/" + legacyPkg + ".app.", pkg + "/com.termux.app.")
+                    .replace(legacyPkg + ".app.", pkg + ".app.")
+                    .replace(legacyPkg + ".service_", pkg + ".service_")
+                    .replace(legacyPkg + ".fileprovider", pkg + ".files")
+                    .replace(legacyPkg + ".files", pkg + ".files")
+                    .replace("\"" + legacyPkg + "\"", "\"" + pkg + "\"")
+                    .replace("'" + legacyPkg + "'", "'" + pkg + "'");
+                if (patched.equals(content)) continue;
+                boolean exec = f.canExecute();
+                if (writeBytes(f, patched.getBytes("UTF-8")) && exec) {
+                    try {
+                        android.system.Os.chmod(f.getAbsolutePath(), 0755);
+                    } catch (Throwable ignored) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.setExecutable(true, false);
+                    }
+                }
+            } catch (Exception ignored) {}
         }
     }
 

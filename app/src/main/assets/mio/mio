@@ -1,5 +1,5 @@
 #!/data/data/com.mio/files/usr/bin/sh
-# mio sürüm: 54
+# mio sürüm: 55
 #
 # mio - Termux'un bu çatalının (fork) menüsünü ve ayarlarını terminalden yönetir.
 #
@@ -2152,7 +2152,34 @@ mio_pm_path() {
 mio_refresh_api_x11_links() {
     _mio_libexec="$PREFIX/libexec/mio"
     _mio_api_bin="$_mio_libexec/mio-api"
+    _mio_am_bin="$_mio_libexec/mio-am"
     _mio_x11_bin="$_mio_libexec/mio-x11-loader"
+
+    if [ -e "$_mio_am_bin" ]; then
+        mkdir -p "$PREFIX/bin" 2>/dev/null
+        _am_target=$(readlink "$_mio_am_bin" 2>/dev/null || printf '%s' "$_mio_am_bin")
+        for _ab in am termux-am termux-am-socket; do
+            _ap="$PREFIX/bin/$_ab"
+            rm -f "$_ap" 2>/dev/null
+            ln -sf "$_am_target" "$_ap" 2>/dev/null || cp "$_am_target" "$_ap" 2>/dev/null
+            chmod 755 "$_ap" 2>/dev/null || :
+        done
+    fi
+
+    for _ts in termux-setup-storage termux-reload-settings termux-wake-lock termux-wake-unlock termux-open termux-open-url xdg-open; do
+        _tf="$PREFIX/bin/$_ts"
+        if [ -f "$_tf" ] && [ ! -L "$_tf" ] && grep -q 'com\.termux' "$_tf" 2>/dev/null; then
+            sed \
+                -e 's|com\.termux/com\.termux\.app\.|com.mio/com.termux.app.|g' \
+                -e 's|com\.termux\.app\.|com.mio.app.|g' \
+                -e 's|com\.termux\.service_|com.mio.service_|g' \
+                -e 's|com\.termux\.fileprovider|com.mio.files|g' \
+                -e 's|com\.termux\.files|com.mio.files|g' \
+                -e 's|"com\.termux"|"com.mio"|g' \
+                -e "s|'com\.termux'|'com.mio'|g" \
+                "$_tf" > "$_tf.mio.tmp" 2>/dev/null && mv "$_tf.mio.tmp" "$_tf" 2>/dev/null && chmod 755 "$_tf" 2>/dev/null || rm -f "$_tf.mio.tmp" 2>/dev/null
+        fi
+    done
 
     if [ -e "$_mio_api_bin" ]; then
         mkdir -p "$PREFIX/libexec" 2>/dev/null
@@ -2693,10 +2720,11 @@ mio_install_cmd() {
 }
 
 run_am() {
-    # Önce sistem `am`: termux-am ikilisi `com.termux` paket kimliğiyle derlendiği için yayınları
-    # `com.termux` adına yapar ve bu uygulamaya (com.mio) ulaştıramaz.
+    if [ -x "$PREFIX/libexec/mio/mio-am" ]; then
+        "$PREFIX/libexec/mio/mio-am" "$@" >/dev/null 2>&1 && return 0
+    fi
     if [ -x /system/bin/am ]; then
-        /system/bin/am "$@" >/dev/null 2>&1 && return 0
+        env -u LD_PRELOAD -u LD_LIBRARY_PATH PATH="/system/bin:/system/xbin" /system/bin/am "$@" >/dev/null 2>&1 && return 0
     fi
     if [ -x "$PREFIX/bin/termux-am" ]; then
         "$PREFIX/bin/termux-am" "$@" 2>/dev/null && return 0
