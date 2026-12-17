@@ -164,7 +164,8 @@ public final class MioBootstrap {
         File ffmpeg = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "ffmpeg");
         boolean hasXkb = new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "share/X11/xkb").isDirectory()
             || new File(TermuxConstants.TERMUX_PREFIX_DIR_PATH, "share/xkeyboard-config-2").isDirectory();
-        if (marker.isFile() && curl.isFile() && wget.isFile() && ssh.isFile() && ffmpeg.isFile() && hasXkb) return;
+        boolean toolsLinkOk = canRunQuiet(wget, "--version") && canRunQuiet(curl, "--version");
+        if (marker.isFile() && curl.isFile() && wget.isFile() && ssh.isFile() && ffmpeg.isFile() && hasXkb && toolsLinkOk) return;
 
         File sh = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR, "sh");
         if (!sh.isFile()) return;
@@ -175,11 +176,14 @@ public final class MioBootstrap {
             String phase2 = "dbus libarchive libffi libsqlite libxml2 pcre2 readline zlib zstd "
                 + "pulseaudio alsa-lib ffmpeg gdk-pixbuf librsvg pango libjpeg-turbo libpng "
                 + "libwebp libtiff giflib libssh littlecms luajit mesa-vulkan-icd-swrast vulkan-loader-generic";
+            String updateCond = toolsLinkOk
+                ? "(ls \"$PREFIX/var/lib/apt/lists/\"*Packages* >/dev/null 2>&1 || apt-get update -qq)"
+                : "apt-get update -qq";
             String cmd = "for _pc in /proc/[0-9]*/cmdline; do "
                 + "[ -r \"$_pc\" ] || continue; "
                 + "if tr '\\000' ' ' < \"$_pc\" 2>/dev/null | grep -qE 'dpkg\\.mio-real|apt\\.mio-real|apt-get\\.mio-real'; then exit 0; fi; "
                 + "done; "
-                + "(ls \"$PREFIX/var/lib/apt/lists/\"*Packages* >/dev/null 2>&1 || apt-get update -qq) && "
+                + updateCond + " && "
                 + "(apt-get install -y -qq -o DPkg::Lock::Timeout=60 " + phase1 + " || "
                 + "for _p in " + phase1 + "; do apt-get install -y -qq -o DPkg::Lock::Timeout=60 \"$_p\" || true; done) && "
                 + "(apt-get install -y -qq -o DPkg::Lock::Timeout=60 " + phase2 + " || "
@@ -210,6 +214,27 @@ public final class MioBootstrap {
             Logger.logWarn(LOG_TAG, "Failed to install base tools and libs: " + e.getMessage());
         } finally {
             if (process != null) process.destroy();
+        }
+    }
+
+    private static boolean canRunQuiet(@NonNull File bin, @NonNull String arg) {
+        if (!bin.isFile()) return false;
+        Process p = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(bin.getAbsolutePath(), arg);
+            pb.environment().put("PREFIX", TermuxConstants.TERMUX_PREFIX_DIR_PATH);
+            pb.environment().put("HOME", TermuxConstants.TERMUX_HOME_DIR_PATH);
+            pb.environment().put("LD_LIBRARY_PATH", TermuxConstants.TERMUX_LIB_PREFIX_DIR_PATH);
+            p = pb.start();
+            if (!p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroy();
+                return false;
+            }
+            return p.exitValue() == 0;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (p != null) p.destroy();
         }
     }
 

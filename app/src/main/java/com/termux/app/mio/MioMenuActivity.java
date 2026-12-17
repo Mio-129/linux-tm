@@ -5,7 +5,6 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -308,14 +307,14 @@ public final class MioMenuActivity extends Activity {
             });
         mRoot.addView(windowRow);
 
-        // Short tap opens Mio menu, long press opens the sessions drawer
+        // A short press on the volume up key opens this panel, a long press stays the Fn key
         LinearLayout menuKeyRow = newRow();
         addButton(menuKeyRow, "Ses açma tuşu menü: " + (MioTextStyle.isMioMenuOnVolumeUp(this) ? "AÇIK" : "kapalı"),
             v -> {
                 boolean enabled = !MioTextStyle.isMioMenuOnVolumeUp(this);
                 MioTextStyle.setMioMenuOnVolumeUp(this, enabled);
                 toast(enabled
-                    ? "Ses açma tuşuna tıklayınca Mio menü, basılı tutunca oturumlar açılacak."
+                    ? "Ses açma tuşuna kısa basınca menü açılacak."
                     : "Ses açma tuşu menüyü açmayacak.");
                 buildPanel();
             });
@@ -358,18 +357,12 @@ public final class MioMenuActivity extends Activity {
 
         LinearLayout toolsRow2 = newRow();
         addButton(toolsRow2, "Kod editörü", v -> showFileChooser());
-        addButton(toolsRow2, "SSH başlat", v -> runCommand("apt-get install -y -o DPkg::Lock::Timeout=60 libc++ ncurses openssl openssh >/dev/null 2>&1; sshd && echo SSH başlatıldı"));
-        addButton(toolsRow2, "X11", v -> showX11Dialog());
+        addButton(toolsRow2, "SSH başlat", v -> runCommand("pkg install -y openssh >/dev/null 2>&1; sshd"));
+        addButton(toolsRow2, "X11 kur", v -> runCommand(
+            "pkg install -y x11-repo >/dev/null 2>&1; pkg install -y termux-x11-nightly xfce4 >/dev/null 2>&1; echo X11 kuruldu"));
         addButton(toolsRow2, "Teşhis", v -> runCommand("mio teshis"));
         addButton(toolsRow2, "Veriler", v -> showDataMigrationDialog());
         mRoot.addView(toolsRow2);
-
-        LinearLayout toolsRow3 = newRow();
-        addButton(toolsRow3, "Güncelle (Mio)", v -> showMioUpdateDialog());
-        addButton(toolsRow3, "Temel Paketler", v -> runCommand("mio temel-kur"));
-        addButton(toolsRow3, "Sistem bilgisi", v -> runCommand("mio bilgi"));
-        addButton(toolsRow3, "Önbelleği temizle", v -> runCommand("mio temizle"));
-        mRoot.addView(toolsRow3);
 
         // ------------------------------------------------------------- ZeroTermux araçları ----
         addSection("Konteyner, QEMU, görevler");
@@ -377,8 +370,7 @@ public final class MioMenuActivity extends Activity {
         LinearLayout ztRow1 = newRow();
         addButton(ztRow1, "Konteyner", v -> showContainerDialog());
         addButton(ztRow1, "QEMU", v -> showQemuDialog());
-        addButton(ztRow1, "X11 başlat", v -> launchX11OrOfferApk());
-        addButton(ztRow1, "Mio:API", v -> showMioApiDialog());
+        addButton(ztRow1, "X11 başlat", v -> runCommand("termux-x11 :0 &"));
         mRoot.addView(ztRow1);
 
         LinearLayout ztRow2 = newRow();
@@ -453,18 +445,66 @@ public final class MioMenuActivity extends Activity {
         // ----------------------------------------------------------------------- packages -----
         addSection("Paketler");
 
+        List<MioPackages.Package> packages = MioPackages.getPackages();
+        List<MioPackages.Package> updatable = MioPackages.getUpdatablePackages();
+
+        addText(packages.isEmpty()
+            ? "Paket yok. ~/.mio/pkgs/<paket> klasörüne .a.sh, .b.sh ve .start-up.sh betiklerini koy."
+            : packages.size() + " paket • " + (updatable.isEmpty()
+                ? "hepsi güncel" : updatable.size() + " paket güncellenebilir"));
+
         LinearLayout packageRow = newRow();
-        addButton(packageRow, "Mio Paketler", v -> showMioPackageStoreDialog());
-        Button olderPackButton = addButton(packageRow, "Older-Pack", v -> runOlderPack());
-        olderPackButton.setOnLongClickListener(v -> {
-            showOlderPackOptionsDialog();
-            return true;
-        });
+        addButton(packageRow, "Paket " + (updatable.isEmpty() ? "güncelle" : "güncelle (" + updatable.size() + ")"),
+            v -> updateAllPackages());
+        addButton(packageRow, "Örnek oluştur", v -> createTemplatePackage());
+        addButton(packageRow, "Yenile", v -> buildPanel());
         mRoot.addView(packageRow);
 
-        LinearLayout depsRow = newRow();
-        addButton(depsRow, "Tüm Bağımlılıkları Kur", v -> installAllDependencies());
-        mRoot.addView(depsRow);
+        LinearLayout moduleRow = newRow();
+        addButton(moduleRow, "Modül kur (ZIP)", v -> showModuleDialog());
+        addButton(moduleRow, "Modül klasörü", v -> runCommand(
+            "mkdir -p ~/.mio/modules && ls -l ~/.mio/modules"));
+        addButton(moduleRow, "VNC", v -> showVncDialog());
+        mRoot.addView(moduleRow);
+
+        if (!packages.isEmpty()) {
+            MioPackages.Package selected = getSelectedPackage(packages);
+            addText("Seçili paket: " + (selected == null ? "yok" : selected.getSummary()));
+
+            LinearLayout packageSelectRow = newRow();
+            for (MioPackages.Package pkg : packages) {
+                boolean isSelected = selected != null && selected.name.equals(pkg.name);
+                addButton(packageSelectRow, (isSelected ? "• " : "") + pkg.name, v -> selectPackage(pkg.name));
+                if (packageSelectRow.getChildCount() >= 3) {
+                    mRoot.addView(packageSelectRow);
+                    packageSelectRow = newRow();
+                }
+            }
+            if (packageSelectRow.getChildCount() > 0) mRoot.addView(packageSelectRow);
+
+            if (selected != null) {
+                LinearLayout packageActionRow = newRow();
+                addButton(packageActionRow, selected.isInstalled() ? "Yeniden kur" : "Kur",
+                    v -> installPackageRemotely(selected));
+                addButton(packageActionRow, "Güncelle", v -> installPackageRemotely(selected));
+                addButton(packageActionRow, "Başlangıç", v -> runPackageStartUp(selected));
+                mRoot.addView(packageActionRow);
+
+                LinearLayout packageActionRow2 = newRow();
+                addButton(packageActionRow2, "Günlük", v -> showPackageLog(selected));
+                addButton(packageActionRow2, selected.isEnabled() ? "Kapat" : "Aç",
+                    v -> togglePackage(selected));
+                addButton(packageActionRow2, "Düzenle", v -> showPackageEditor(selected));
+                addButton(packageActionRow2, "Klasör", v -> showPackageFolder(selected));
+                mRoot.addView(packageActionRow2);
+
+                String remoteUrl = selected.getRemoteUrl();
+                if (remoteUrl != null) addText("Kurulum kaynağı: " + remoteUrl);
+
+                String logTail = selected.getLogTail(3);
+                if (!logTail.isEmpty()) addText("Son çalıştırma:\n" + logTail);
+            }
+        }
 
         // ------------------------------------------------------------------------ close -----
         LinearLayout closeRow = newRow();
@@ -519,7 +559,7 @@ public final class MioMenuActivity extends Activity {
         return row;
     }
 
-    private Button addButton(@NonNull LinearLayout row, @NonNull String text, @NonNull View.OnClickListener listener) {
+    private void addButton(@NonNull LinearLayout row, @NonNull String text, @NonNull View.OnClickListener listener) {
         Button button = new Button(this);
         button.setText(text);
         button.setTextSize(12);
@@ -531,7 +571,6 @@ public final class MioMenuActivity extends Activity {
             ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         params.setMargins(dp(3), 0, dp(3), 0);
         row.addView(button, params);
-        return button;
     }
 
     private int dp(float value) {
@@ -657,100 +696,6 @@ public final class MioMenuActivity extends Activity {
             })
             .setNegativeButton(android.R.string.cancel, null)
             .show();
-    }
-
-    /* -------------------------------------------------------------------------------------- */
-    /* Mio Paket                                                                              */
-    /* -------------------------------------------------------------------------------------- */
-
-    private static final String MIO_CODE_SERVER_DEB_URL =
-        "https://github.com/Mio-129/tm-pkg/releases/download/vq/code-server.deb";
-
-    private static final String MIO_OLDER_PACK_URL =
-        "https://raw.githubusercontent.com/Mio-129/tm-pkg/refs/heads/main/older-pack";
-
-    /** Show the "Mio Paketler" list (e.g. Code Server) and install the chosen item in Termux. */
-    private void showMioPackageStoreDialog() {
-        final String[] items = new String[]{
-            "Code Server"
-        };
-
-        new AlertDialog.Builder(this)
-            .setTitle("Mio Paketler")
-            .setItems(items, (dialog, which) -> {
-                if (which == 0) {
-                    String cmd = "mkdir -p ~/.mio/tmp && cd ~/.mio/tmp"
-                        + " && (dpkg-query -W -f='${Status}' code-server 2>/dev/null | grep -q 'install ok installed'"
-                        + " || ((if command -v curl >/dev/null 2>&1; then curl -fL --progress-bar -o ./code-server.deb "
-                        + MioPackages.quote(MIO_CODE_SERVER_DEB_URL)
-                        + "; else wget -O ./code-server.deb " + MioPackages.quote(MIO_CODE_SERVER_DEB_URL) + "; fi)"
-                        + " && apt install -y ./code-server.deb"
-                        + " && rm -f ./code-server.deb))"
-                        + " && (command -v grun >/dev/null 2>&1 || ("
-                        + "(ls \"$PREFIX/var/lib/apt/lists/\"*Packages* >/dev/null 2>&1 || apt update)"
-                        + " && apt install -y glibc-repo && apt update && apt install -y glibc-runner))"
-                        + " && if [ -f \"$PREFIX/lib/code-server/bin/code-server\" ]; then"
-                        + " sed -i 's|exec \"\\$ROOT/lib/node\" \"\\$ROOT\" \"\\$@\"|if command -v grun >/dev/null 2>\\&1 \\&\\& [ -x \"\\$ROOT/lib/node\" ]; then exec grun \"\\$ROOT/lib/node\" \"\\$ROOT\" \"\\$@\"; elif command -v node >/dev/null 2>\\&1; then exec node \"\\$ROOT\" \"\\$@\"; else exec \"\\$ROOT/lib/node\" \"\\$ROOT\" \"\\$@\"; fi|' \"$PREFIX/lib/code-server/bin/code-server\" 2>/dev/null;"
-                        + " fi"
-                        + " && echo 'Code Server kuruldu! Baslatmak icin: code-server'";
-                    runCommand(cmd);
-                }
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
-    }
-
-    @Nullable
-    private MioPackages.Package findPackageByName(@NonNull String name) {
-        for (MioPackages.Package pkg : MioPackages.getPackages()) {
-            if (name.equalsIgnoreCase(pkg.name)) return pkg;
-        }
-        return null;
-    }
-
-    private void runOlderPack() {
-        MioPackages.Package pkg = findPackageByName("Older-Pack");
-        String url = pkg != null ? pkg.getRemoteUrl() : null;
-        if (url == null || url.trim().isEmpty()) {
-            url = MIO_OLDER_PACK_URL;
-        }
-        if (pkg != null) {
-            pkg.setInstalledVersion(pkg.getVersion() == null ? "1" : pkg.getVersion());
-        }
-        String quoted = MioPackages.quote(url);
-        String cmd = "bash <(if command -v curl >/dev/null 2>&1; then curl -s " + quoted
-            + "; else wget -qO- " + quoted + "; fi)";
-        runCommand(cmd);
-    }
-
-    private void showOlderPackOptionsDialog() {
-        MioPackages.Package pkg = findPackageByName("Older-Pack");
-        final String[] items = pkg == null
-            ? new String[]{"Terminalde çalıştır"}
-            : new String[]{"Terminalde çalıştır", "Günlük", "Düzenle", "Klasör"};
-        new AlertDialog.Builder(this)
-            .setTitle("Older-Pack")
-            .setItems(items, (dialog, which) -> {
-                if (which == 0) {
-                    runOlderPack();
-                } else if (pkg != null) {
-                    if (which == 1) showPackageLog(pkg);
-                    else if (which == 2) showPackageEditor(pkg);
-                    else if (which == 3) showPackageFolder(pkg);
-                }
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
-    }
-
-    /** Install core runtime/build tools and glibc-runner so packages never miss dependencies. */
-    private void installAllDependencies() {
-        String cmd = "dpkg --configure -a; apt --fix-broken install -y;"
-            + " apt update && apt upgrade -y"
-            + " && apt install -y curl wget git unzip zip tar xz-utils proot python nodejs openssh openssl ncurses-utils clang make"
-            + " && (command -v grun >/dev/null 2>&1 || (apt install -y glibc-repo && apt update && apt install -y glibc-runner))"
-            + " && echo 'Tum bagimliliklar kuruldu!'";
-        runCommand(cmd);
     }
 
     /* -------------------------------------------------------------------------------------- */
@@ -1814,220 +1759,20 @@ public final class MioMenuActivity extends Activity {
             .show();
     }
 
-    private static final String MIO_X11_PACKAGE = "com.mio.x11";
-    private static final String MIO_X11_RELEASE_PAGE =
-        "https://github.com/Mio-129/linux-tm/releases/tag/debug-arena-93b7ac74-linux-tm";
-
-    private boolean isPackageInstalled(@NonNull String packageName) {
-        try {
-            getPackageManager().getPackageInfo(packageName, 0);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private void showMioUpdateDialog() {
-        final String[] items = new String[]{
-            "1. APK'sız güncelle (Hızlı OTA: mio + betikler + paketler)",
-            "2. APK ile güncelle (Son Mio APK indir ve kur)",
-            "3. APK + Mio:X11 APK indir ve kur",
-            "4. Eski Mio sürümünden onar & yükselt (libc++, ncurses, dpkg)",
-            "5. Eski Mio için tek satır güncelleme komutu"
-        };
-        new AlertDialog.Builder(this)
-            .setTitle("Mio Güncelleme")
-            .setMessage("Eski Mio sürümlerinden 2 şekilde güncelleyebilirsin:\n"
-                + "• APK'sız: Terminaldeki mio, API betikleri, sarmalayıcılar, renkler ve paketleri canlı günceller.\n"
-                + "• APK ile: En yeni Mio APK'sını indirir ve kurulum ekranını açar.")
-            .setItems(items, (dialog, which) -> {
-                switch (which) {
-                    case 0:
-                        runCommand("mio guncelle apksiz");
-                        break;
-                    case 1:
-                        runCommand("mio guncelle apk");
-                        break;
-                    case 2:
-                        runCommand("mio guncelle apk --with-x11");
-                        break;
-                    case 3:
-                        runCommand("mio guncelle eski");
-                        break;
-                    default:
-                        runCommand("mio guncelle komut");
-                        break;
-                }
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
-    }
-
-    private void showX11Dialog() {
-        boolean x11AppInstalled = isPackageInstalled(MIO_X11_PACKAGE);
-        final String[] items = new String[]{
-            "X11 başlat (:0 + XFCE4)",
-            "XFCE4 + X11 paketlerini kur (mio x11 kur)",
-            "Mio:X11 APK indir ve kur (mio x11 apk)",
-            "Mio:X11 uygulamasını aç",
-            "X11 durdur",
-            "X11 durumu"
-        };
-        new AlertDialog.Builder(this)
-            .setTitle("Mio:X11")
-            .setMessage("Mio:X11 uygulaması (" + MIO_X11_PACKAGE + "): "
-                + (x11AppInstalled ? "kurulu" : "kurulu değil — önce APK kur"))
-            .setItems(items, (dialog, which) -> {
-                switch (which) {
-                    case 0:
-                        launchX11OrOfferApk();
-                        break;
-                    case 1:
-                        runCommand("mio x11 kur");
-                        break;
-                    case 2:
-                        runCommand("mio x11 apk");
-                        break;
-                    case 3:
-                        try {
-                            Intent launch = getPackageManager().getLaunchIntentForPackage(MIO_X11_PACKAGE);
-                            if (launch != null) {
-                                startActivity(launch);
-                            } else {
-                                toast("Mio:X11 kurulu değil. Önce 'Mio:X11 APK indir ve kur' seç.");
-                            }
-                        } catch (Exception e) {
-                            toast("Mio:X11 açılamadı: " + e.getMessage());
-                        }
-                        break;
-                    case 4:
-                        runCommand("mio x11 durdur");
-                        break;
-                    default:
-                        runCommand("mio x11 durum");
-                        break;
-                }
-            })
-            .setNeutralButton("Release sayfası", (dialog, which) -> {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(MIO_X11_RELEASE_PAGE)));
-                } catch (Exception e) {
-                    toast("Tarayıcı açılamadı.");
-                }
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
-    }
-
-    private void launchX11OrOfferApk() {
-        if (!isPackageInstalled(MIO_X11_PACKAGE)) {
-            new AlertDialog.Builder(this)
-                .setTitle("Mio:X11 uygulaması yok")
-                .setMessage("Mio:X11 (" + MIO_X11_PACKAGE + ") henüz kurulu değil.\n\n"
-                    + "Şimdi terminalde `mio x11 apk` ile indirip kurabilirsin.")
-                .setPositiveButton("APK indir / kur", (d, w) -> runCommand("mio x11 apk"))
-                .setNeutralButton("Yine de sunucuyu başlat", (d, w) -> runCommand("termux-x11 :0 &"))
-                .setNegativeButton(android.R.string.cancel, null)
-                .show();
-            return;
-        }
-        runCommand("mio x11 baslat");
-    }
-
-    private void showMioApiDialog() {
-        final String[] items = new String[]{
-            "Mio:API durum & test (mio api test)",
-            "Bildirim testi (termux-notification)",
-            "Toast & titreşim testi",
-            "Pil durumu (termux-battery-status)",
-            "API izinlerini ver (Kamera/Konum/SMS/Ses/Rehber)",
-            "Uygulama ayarlarını aç"
-        };
-        new AlertDialog.Builder(this)
-            .setTitle("Mio:API (yerleşik)")
-            .setMessage("Mio:API doğrudan com.mio içindedir, ayrı Termux:API APK'sı gerekmez.")
-            .setItems(items, (dialog, which) -> {
-                switch (which) {
-                    case 0:
-                        runCommand("mio api test");
-                        break;
-                    case 1:
-                        runCommand("termux-notification -t 'Mio:API' -c 'Yerleşik Mio:API çalışıyor!'");
-                        break;
-                    case 2:
-                        runCommand("termux-toast 'Mio:API hazır!' && termux-vibrate -d 120");
-                        break;
-                    case 3:
-                        runCommand("termux-battery-status");
-                        break;
-                    case 4:
-                        requestAllApiPermissions();
-                        break;
-                    default:
-                        try {
-                            Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                android.net.Uri.parse("package:" + getPackageName()));
-                            startActivity(i);
-                        } catch (Exception e) {
-                            toast("Ayarlar açılamadı.");
-                        }
-                        break;
-                }
-            })
-            .setNegativeButton(android.R.string.cancel, null)
-            .show();
-    }
-
-    private void requestAllApiPermissions() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            toast("Bu Android sürümünde çalışma zamanı izni gerekmez.");
-            return;
-        }
-        java.util.List<String> perms = new java.util.ArrayList<>();
-        String[] candidates = new String[]{
-            android.Manifest.permission.CAMERA,
-            android.Manifest.permission.ACCESS_FINE_LOCATION,
-            android.Manifest.permission.ACCESS_COARSE_LOCATION,
-            android.Manifest.permission.RECORD_AUDIO,
-            android.Manifest.permission.READ_CONTACTS,
-            android.Manifest.permission.READ_SMS,
-            android.Manifest.permission.SEND_SMS,
-            android.Manifest.permission.CALL_PHONE,
-            android.Manifest.permission.READ_CALL_LOG,
-            android.Manifest.permission.READ_PHONE_STATE
-        };
-        for (String p : candidates) {
-            if (checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                perms.add(p);
-            }
-        }
-        if (Build.VERSION.SDK_INT >= 33) {
-            String postNotif = "android.permission.POST_NOTIFICATIONS";
-            if (checkSelfPermission(postNotif) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                perms.add(postNotif);
-            }
-        }
-        if (perms.isEmpty()) {
-            toast("Tüm Mio:API izinleri zaten verilmiş.");
-            return;
-        }
-        requestPermissions(perms.toArray(new String[0]), 9101);
-    }
-
     private void showSmsDialog() {
         final String[] items = new String[]{
-            "SMS gönder (termux-sms-send)",
-            "Arama geçmişi (termux-call-log)",
-            "Mio:API izinlerini ver"
+            "SMS gönder (termux-api)",
+            "Arama geçmişi (termux-api)",
+            "termux-api kur"
         };
         new AlertDialog.Builder(this)
             .setTitle("SMS / Arama")
-            .setMessage("Yerleşik Mio:API kullanılıyor (ayrı APK gerekmez).")
+            .setMessage("Termux:API uygulaması kurulu olmalı.")
             .setItems(items, (dialog, which) -> {
                 switch (which) {
                     case 0: showSmsComposeDialog(); break;
                     case 1: runCommand("termux-call-log 2>/dev/null | head -20"); break;
-                    default: requestAllApiPermissions(); break;
+                    default: runCommand("pkg install -y termux-api"); break;
                 }
             })
             .setNegativeButton(android.R.string.cancel, null)

@@ -16,110 +16,7 @@ permissions:
   contents: write
 
 jobs:
-  build_x11:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Clone repository (for keystore)
-        uses: actions/checkout@v4
-        with:
-          sparse-checkout: |
-            app/testkey_untrusted.jks
-          sparse-checkout-cone-mode: false
-
-      - name: Setup java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Clone and patch termux-x11 for com.mio
-        shell: bash {0}
-        run: |
-          set -e
-          git clone --depth 1 https://github.com/termux/termux-x11.git /tmp/x11-src
-          git -C /tmp/x11-src submodule update --init --recursive --jobs 8 --depth 1
-          cp app/testkey_untrusted.jks /tmp/x11-src/lorie-app/testkey_untrusted.jks
-          python3 - <<'PY'
-          import os
-
-          root = "/tmp/x11-src"
-
-          def patch(rel, old, new):
-              p = os.path.join(root, rel)
-              with open(p, "r", encoding="utf-8") as fh:
-                  txt = fh.read()
-              assert old in txt, f"Pattern not found in {rel}: {old!r}"
-              with open(p, "w", encoding="utf-8") as fh:
-                  fh.write(txt.replace(old, new))
-
-          patch("lorie-app/build.gradle",
-                'applicationId "com.termux.x11"',
-                'applicationId "com.mio.x11"')
-          patch("shell-loader/build.gradle",
-                'ext.targetApplicationId = "com.termux.x11"',
-                'ext.targetApplicationId = "com.mio.x11"')
-          patch("shell-loader/build.gradle",
-                'ext.embeddedApplicationId = "com.termux"',
-                'ext.embeddedApplicationId = "com.mio"')
-          patch("lorie/src/main/AndroidManifest.xml",
-                '<package android:name="com.termux" />',
-                '<package android:name="com.mio" />')
-          patch("lorie/src/main/res/values/strings.xml",
-                '<!ENTITY TERMUX_PACKAGE_NAME "com.termux">',
-                '<!ENTITY TERMUX_PACKAGE_NAME "com.mio">')
-          patch("lorie/src/main/res/values/strings.xml",
-                '<!ENTITY TERMUX_X11_APP_NAME "Termux:X11">',
-                '<!ENTITY TERMUX_X11_APP_NAME "Mio:X11">')
-          patch("lorie/src/main/cpp/lorie/cmdentrypoint.cpp",
-                '/data/data/com.termux/files/usr',
-                '/data/data/com.mio/files/usr')
-          patch("shell-loader/src/main/c/loader.cpp",
-                'https://github.com/termux/termux-x11/releases/tag/nightly',
-                'https://github.com/Mio-129/linux-tm/releases/tag/debug-arena-93b7ac74-linux-tm')
-          patch("shell-loader/src/main/c/loader.cpp",
-                'termux-x11-default-release.apk',
-                'mio-x11-debug.apk (or run: mio x11 apk)')
-          PY
-
-      - name: Build Mio:X11 APK and loaders
-        shell: bash {0}
-        run: |
-          set -e
-          cd /tmp/x11-src
-          chmod +x ./gradlew
-          ./gradlew :lorie-app:assembleDefaultDebug :shell-loader:buildCompanionPackage --stacktrace 2>&1 | tee /tmp/x11-gradle.log
-          exit "${PIPESTATUS[0]}"
-
-      - name: Collect Mio:X11 outputs
-        shell: bash {0}
-        run: |
-          set -e
-          mkdir -p /tmp/x11-out/x11-loaders
-          cp /tmp/x11-src/lorie-app/build/outputs/apk/default/debug/termux-x11-default-debug.apk /tmp/x11-out/mio-x11-debug.apk
-          cp /tmp/x11-src/shell-loader/build/outputs/companion/termux-x11-*-all.deb /tmp/x11-out/mio-x11-nightly-all.deb
-          copy_loader() {
-            local hosttype="$1" abi="$2"
-            local src="/tmp/x11-src/shell-loader/build/loader/${hosttype}/loader"
-            if [ -f "$src" ]; then
-              mkdir -p "/tmp/x11-out/x11-loaders/${abi}"
-              cp "$src" "/tmp/x11-out/x11-loaders/${abi}/libmio-x11.so"
-            fi
-          }
-          copy_loader aarch64 arm64-v8a
-          copy_loader arm armeabi-v7a
-          copy_loader i686 x86
-          copy_loader x86_64 x86_64
-          test -f /tmp/x11-out/x11-loaders/arm64-v8a/libmio-x11.so
-          ls -la /tmp/x11-out /tmp/x11-out/x11-loaders/*
-
-      - name: Upload Mio:X11 artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: mio-x11-artifacts
-          path: /tmp/x11-out/**
-
   build:
-    needs: build_x11
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -135,20 +32,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-
-      - name: Download Mio:X11 artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: mio-x11-artifacts
-          path: /tmp/x11-out
-
-      - name: Stage Mio:X11 loaders into app/libs-x11
-        shell: bash {0}
-        run: |
-          set -e
-          mkdir -p app/libs-x11
-          cp -r /tmp/x11-out/x11-loaders/* app/libs-x11/
-          ls -la app/libs-x11/*
 
       - name: Build debug APK
         shell: bash {0}
@@ -179,24 +62,12 @@ jobs:
         if: always()
         run: |
           ls -l ./app/build/outputs/apk/debug/ || true
-          if [ -f ./app/build/outputs/apk/debug/mio_apt-android-7-debug_arm64-v8a.apk ]; then
-            unzip -l ./app/build/outputs/apk/debug/mio_apt-android-7-debug_arm64-v8a.apk | grep -E "libmio-|libtermux-bootstrap" || true
-            for so in lib/arm64-v8a/libmio-elfpatch.so lib/arm64-v8a/libmio-api.so lib/arm64-v8a/libmio-x11.so; do
-              if ! unzip -l ./app/build/outputs/apk/debug/mio_apt-android-7-debug_arm64-v8a.apk | grep -q "$so"; then
-                echo "::error::$so missing from arm64-v8a APK!"
-                exit 1
-              fi
-            done
-          fi
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: termux-app-${{ matrix.package_variant }}-debug-apks
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            /tmp/x11-out/mio-x11-debug.apk
-            /tmp/x11-out/mio-x11-nightly-all.deb
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
 
       # Also attach the APKs to a release tagged with the branch name (like `arena/04a67b33-linux-tm`)
@@ -212,5 +83,5 @@ jobs:
           NOTES="Debug APKs built from commit ${{ github.sha }} of branch ${{ github.ref_name }}."
           gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1 || \
             gh release create "$TAG" --repo "${{ github.repository }}" --title "$TITLE" --notes "$NOTES" --target "${{ github.sha }}"
-          gh release upload "$TAG" app/build/outputs/apk/debug/*.apk /tmp/x11-out/mio-x11-debug.apk /tmp/x11-out/mio-x11-nightly-all.deb --repo "${{ github.repository }}" --clobber
+          gh release upload "$TAG" app/build/outputs/apk/debug/*.apk --repo "${{ github.repository }}" --clobber
           gh release edit "$TAG" --repo "${{ github.repository }}" --title "$TITLE" --notes "$NOTES"

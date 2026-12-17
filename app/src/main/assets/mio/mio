@@ -1,5 +1,5 @@
 #!/data/data/com.mio/files/usr/bin/sh
-# mio sürüm: 55
+# mio sürüm: 56
 #
 # mio - Termux'un bu çatalının (fork) menüsünü ve ayarlarını terminalden yönetir.
 #
@@ -867,11 +867,17 @@ extra_deps=""
 if [ "${MIO_NO_DEP_UPGRADE:-0}" != "1" ] && [ -x "$prefix/bin/mio" ]; then
     _is_inst=0
     _skip_dep=0
+    _skip_next=0
     _pkgs=""
     _local_debs=""
     for _a in "$@"; do
+        if [ "$_skip_next" -eq 1 ]; then
+            _skip_next=0
+            continue
+        fi
         case "$_a" in
             install) _is_inst=1 ;;
+            -o|-t|-c|-a) _skip_next=1 ;;
             -s|--simulate|--just-print|--dry-run|-d|--download-only|--print-uris) _skip_dep=1 ;;
             *.deb) _local_debs="$_local_debs $_a" ;;
             -*|/*) ;;
@@ -2558,7 +2564,10 @@ mio_resolve_install_deps() {
     _conf="$PREFIX/etc/apt/apt.conf.d/mio-apt.conf"
     [ -f "$_conf" ] || return 0
 
-    _upg=$(env -u LD_PRELOAD APT_CONFIG="$_conf" "$_ag" -s -o Debug::NoLocking=1 upgrade </dev/null 2>/dev/null | awk '/^Inst / { print $2 }' | tr '\n' ' ')
+    _upg=$(env -u LD_PRELOAD APT_CONFIG="$_conf" "$_ag" -s -o Debug::NoLocking=1 dist-upgrade </dev/null 2>/dev/null | awk '/^Inst / { print $2 }' | tr '\n' ' ')
+    if [ -z "$_upg" ]; then
+        _upg=$(env -u LD_PRELOAD APT_CONFIG="$_conf" "$_ag" -s -o Debug::NoLocking=1 upgrade </dev/null 2>/dev/null | awk '/^Inst / { print $2 }' | tr '\n' ' ')
+    fi
     [ -n "$_upg" ] || return 0
 
     _deps=$(env -u LD_PRELOAD APT_CONFIG="$_conf" "$_ac" depends --recurse \
@@ -2567,6 +2576,7 @@ mio_resolve_install_deps() {
         /^[[:space:]]+/ {
             line = $0
             sub(/^[[:space:]]*\|?(Pre)?Depends:[[:space:]]*/, "", line)
+            sub(/[[:space:]]*\([^)]*\)/, "", line)
             gsub(/[<>]/, "", line)
             gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
             if (line != "" && line !~ /[[:space:]]/) print line
@@ -2589,10 +2599,12 @@ mio_deps_upgrade() {
     fix_sources >/dev/null 2>&1
     mio_ensure_apt_lists || return 1
     if [ -x "$PREFIX/bin/apt-get" ]; then
-        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" upgrade -y
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" dist-upgrade -y -o DPkg::Lock::Timeout=60 || \
+            MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" upgrade -y -o DPkg::Lock::Timeout=60
         return $?
     elif [ -x "$PREFIX/bin/apt" ]; then
-        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt" upgrade -y
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt" full-upgrade -y -o DPkg::Lock::Timeout=60 || \
+            MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt" upgrade -y -o DPkg::Lock::Timeout=60
         return $?
     elif [ -x "$PREFIX/bin/pkg" ]; then
         "$PREFIX/bin/pkg" upgrade -y
@@ -3257,20 +3269,25 @@ mio_http_get() {
     rm -f "$_out" 2>/dev/null
     if command -v curl >/dev/null 2>&1; then
         if [ -n "$_hdr" ]; then
-            curl -fsSL --connect-timeout 15 --max-time 180 -H "$_hdr" -o "$_out" "$_url"
+            curl -fsSL --connect-timeout 15 --max-time 180 -H "$_hdr" -o "$_out" "$_url" 2>/dev/null && [ -s "$_out" ] && return 0
         else
-            curl -fsSL --connect-timeout 15 --max-time 180 -o "$_out" "$_url"
+            curl -fsSL --connect-timeout 15 --max-time 180 -o "$_out" "$_url" 2>/dev/null && [ -s "$_out" ] && return 0
         fi
-        return $?
-    elif command -v wget >/dev/null 2>&1; then
-        if [ -n "$_hdr" ]; then
-            wget -q --timeout=20 --header="$_hdr" -O "$_out" "$_url"
-        else
-            wget -q --timeout=20 -O "$_out" "$_url"
-        fi
-        return $?
     fi
-    return 127
+    if command -v wget >/dev/null 2>&1; then
+        if [ -n "$_hdr" ]; then
+            wget -q --timeout=20 --header="$_hdr" -O "$_out" "$_url" 2>/dev/null && [ -s "$_out" ] && return 0
+        else
+            wget -q --timeout=20 -O "$_out" "$_url" 2>/dev/null && [ -s "$_out" ] && return 0
+        fi
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import sys,urllib.request; req=urllib.request.Request(sys.argv[1]); (req.add_header(*sys.argv[3].split(":",1)) if len(sys.argv)>3 and ":" in sys.argv[3] else None); open(sys.argv[2],"wb").write(urllib.request.urlopen(req,timeout=30).read())' "$_url" "$_out" "$_hdr" 2>/dev/null && [ -s "$_out" ] && return 0
+    fi
+    if [ -x "$PREFIX/lib/apt/apt-helper" ] && [ -z "$_hdr" ]; then
+        env -u LD_PRELOAD "$PREFIX/lib/apt/apt-helper" download-file "$_url" "$_out" >/dev/null 2>&1 && [ -s "$_out" ] && return 0
+    fi
+    return 1
 }
 
 mio_fetch_github_file() {
@@ -3372,7 +3389,8 @@ mio_migrate_from_old() {
         mio_info "Çekirdek kütüphaneler (libc++, ncurses, openssl, curl, wget, openssh) yükseltiliyor..."
         MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 \
             libc++ ncurses ncurses-utils openssl curl wget || :
-        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" upgrade -y -o DPkg::Lock::Timeout=60 || :
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" dist-upgrade -y -o DPkg::Lock::Timeout=60 || \
+            MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" upgrade -y -o DPkg::Lock::Timeout=60 || :
     fi
     _patched=$(mio_repair_elf_libs)
     mio_ok "Eski sürüm geçişi ve onarım tamamlandı (ELF yama: ${_patched:-0})."
@@ -3451,7 +3469,8 @@ mio_self_update_ota() {
         "$PREFIX/bin/apt-get" update </dev/null || :
         MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" install -y -o DPkg::Lock::Timeout=60 \
             libc++ ncurses ncurses-utils openssl curl wget || :
-        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" upgrade -y -o DPkg::Lock::Timeout=60 || :
+        MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" dist-upgrade -y -o DPkg::Lock::Timeout=60 || \
+            MIO_NO_DEP_UPGRADE=1 "$PREFIX/bin/apt-get" upgrade -y -o DPkg::Lock::Timeout=60 || :
     fi
     "$PREFIX/bin/mio" elf-fix >/dev/null 2>&1 || :
 

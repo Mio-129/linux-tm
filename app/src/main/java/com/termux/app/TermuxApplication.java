@@ -30,10 +30,6 @@ public class TermuxApplication extends Application {
         // Set crash handler for the app
         TermuxCrashUtils.setDefaultCrashHandler(this);
 
-        // Start built-in Mio:API socket listener (`com.mio.api://listen`)
-        com.termux.api.util.ResultReturner.setContext(this);
-        com.termux.api.SocketListener.createSocketListener(this);
-
         // Set log config for the app
         setLogConfig(context);
 

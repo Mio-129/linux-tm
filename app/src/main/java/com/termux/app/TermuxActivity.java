@@ -15,7 +15,6 @@ import android.os.IBinder;
 import android.view.ContextMenu;
 import android.view.ContextMenu.ContextMenuInfo;
 import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -710,24 +709,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
 
 
 
-    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (mTermuxTerminalViewClient != null
-            && mTermuxTerminalViewClient.handleVolumeUpFallback(keyCode, event, true)) {
-            return true;
-        }
-        return super.onKeyDown(keyCode, event);
-    }
-
-    @Override
-    public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (mTermuxTerminalViewClient != null
-            && mTermuxTerminalViewClient.handleVolumeUpFallback(keyCode, event, false)) {
-            return true;
-        }
-        return super.onKeyUp(keyCode, event);
-    }
-
     @SuppressLint("RtlHardcoded")
     @Override
     public void onBackPressed() {
@@ -1084,7 +1065,6 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(TERMUX_ACTIVITY.ACTION_NOTIFY_APP_CRASH);
         intentFilter.addAction(TERMUX_ACTIVITY.ACTION_RELOAD_STYLE);
-        intentFilter.addAction("com.termux.app.reload_style");
         intentFilter.addAction(TERMUX_ACTIVITY.ACTION_REQUEST_PERMISSIONS);
 
         registerReceiver(mTermuxActivityBroadcastReceiver, intentFilter);
@@ -1097,17 +1077,9 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
     private void fixTermuxActivityBroadcastReceiverIntent(Intent intent) {
         if (intent == null) return;
 
-        if ("com.termux.app.reload_style".equals(intent.getAction())) {
-            intent.setAction(TERMUX_ACTIVITY.ACTION_RELOAD_STYLE);
-        }
-
         String extraReloadStyle = intent.getStringExtra(TERMUX_ACTIVITY.EXTRA_RELOAD_STYLE);
-        if (extraReloadStyle == null) {
-            extraReloadStyle = intent.getStringExtra("com.termux.app.reload_style");
-        }
         if ("storage".equals(extraReloadStyle)) {
             intent.removeExtra(TERMUX_ACTIVITY.EXTRA_RELOAD_STYLE);
-            intent.removeExtra("com.termux.app.reload_style");
             intent.setAction(TERMUX_ACTIVITY.ACTION_REQUEST_PERMISSIONS);
         }
     }
